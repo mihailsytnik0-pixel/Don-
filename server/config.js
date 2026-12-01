@@ -11,7 +11,7 @@ export const STORAGE_DIR = process.env.STORAGE_DIR
 
 export const BUILDINGS = [
   { id: 1, name: 'Корпус 1', shortName: '1 корпус', from: 1, to: 224 },
-  { id: 2, name: 'Корпус 2', shortName: '2 корпус', from: 215, to: 397 },
+  { id: 2, name: 'Корпус 2', shortName: '2 корпус', from: 225, to: 397 },
   { id: 3, name: 'Корпус 3', shortName: '3 корпус', from: 398, to: 614 },
 ];
 
