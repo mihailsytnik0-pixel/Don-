@@ -1,0 +1,375 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { BUILDINGS, STORAGE_DIR, getBuilding, isValidApartment } from './config.js';
+
+const writeQueues = new Map();
+
+function enqueue(key, fn) {
+  const prev = writeQueues.get(key) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  writeQueues.set(key, next);
+  next.finally(() => {
+    if (writeQueues.get(key) === next) {
+      writeQueues.delete(key);
+    }
+  });
+  return next;
+}
+
+export function getApartmentDir(buildingId, aptNumber) {
+  const bId = Number(buildingId);
+  const apt = Number(aptNumber);
+  return path.join(STORAGE_DIR, `korpus-${bId}`, `kv-${String(apt).padStart(3, '0')}`);
+}
+
+export function getMetaPath(buildingId, aptNumber) {
+  return path.join(getApartmentDir(buildingId, aptNumber), 'meta.json');
+}
+
+function defaultMeta(buildingId, aptNumber) {
+  return {
+    buildingId: Number(buildingId),
+    apartmentNumber: Number(aptNumber),
+    status: 'not_started',
+    note: '',
+    updatedAt: null,
+    photos: [],
+  };
+}
+
+export async function initializeStorageFolders() {
+  await fsp.mkdir(STORAGE_DIR, { recursive: true });
+  for (const b of BUILDINGS) {
+    const buildingDir = path.join(STORAGE_DIR, `korpus-${b.id}`);
+    await fsp.mkdir(buildingDir, { recursive: true });
+    const promises = [];
+    for (let apt = b.from; apt <= b.to; apt++) {
+      const aptDir = getApartmentDir(b.id, apt);
+      promises.push(fsp.mkdir(aptDir, { recursive: true }));
+    }
+    await Promise.all(promises);
+  }
+}
+
+export async function readApartmentMeta(buildingId, aptNumber) {
+  if (!isValidApartment(buildingId, aptNumber)) {
+    throw new Error('Некорректный корпус или номер квартиры');
+  }
+  const metaPath = getMetaPath(buildingId, aptNumber);
+  try {
+    const raw = await fsp.readFile(metaPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      ...defaultMeta(buildingId, aptNumber),
+      ...parsed,
+      photos: Array.isArray(parsed.photos) ? parsed.photos : [],
+    };
+  } catch (err) {
+    if (err.code === 'ENOENT') {
+      return defaultMeta(buildingId, aptNumber);
+    }
+    throw err;
+  }
+}
+
+async function writeApartmentMeta(buildingId, aptNumber, meta) {
+  const dir = getApartmentDir(buildingId, aptNumber);
+  await fsp.mkdir(dir, { recursive: true });
+  const metaPath = getMetaPath(buildingId, aptNumber);
+  const tmpPath = `${metaPath}.${crypto.randomUUID()}.tmp`;
+  await fsp.writeFile(tmpPath, JSON.stringify(meta, null, 2), 'utf8');
+  await fsp.rename(tmpPath, metaPath);
+  return meta;
+}
+
+export async function getBuildingSummary(buildingId) {
+  const b = getBuilding(buildingId);
+  if (!b) throw new Error('Корпус не найден');
+
+  const apartments = [];
+  let totalPhotos = 0;
+  let apartmentsWithPhotos = 0;
+  const statusCounts = {
+    not_started: 0,
+    in_progress: 0,
+    issues: 0,
+    done: 0,
+  };
+
+  for (let apt = b.from; apt <= b.to; apt++) {
+    const meta = await readApartmentMeta(b.id, apt);
+    const photoCount = meta.photos.length;
+    totalPhotos += photoCount;
+    if (photoCount > 0) apartmentsWithPhotos++;
+    const st = statusCounts[meta.status] !== undefined ? meta.status : 'not_started';
+    statusCounts[st]++;
+    const lastPhoto = photoCount > 0 ? meta.photos[meta.photos.length - 1] : null;
+
+    apartments.push({
+      buildingId: b.id,
+      apartmentNumber: apt,
+      folderName: `korpus-${b.id}/kv-${String(apt).padStart(3, '0')}`,
+      status: st,
+      note: meta.note || '',
+      photoCount,
+      updatedAt: meta.updatedAt,
+      coverPhotoUrl: lastPhoto
+        ? `/media/korpus-${b.id}/kv-${String(apt).padStart(3, '0')}/${encodeURIComponent(lastPhoto.filename)}`
+        : null,
+      captionedCount: meta.photos.filter((p) => p.caption && p.caption.trim().length > 0).length,
+    });
+  }
+
+  return {
+    building: b,
+    stats: {
+      totalApartments: b.to - b.from + 1,
+      apartmentsWithPhotos,
+      totalPhotos,
+      statusCounts,
+    },
+    apartments,
+  };
+}
+
+export async function getAllBuildingsOverview() {
+  const results = [];
+  for (const b of BUILDINGS) {
+    const summary = await getBuildingSummary(b.id);
+    results.push({
+      ...b,
+      stats: summary.stats,
+    });
+  }
+  return results;
+}
+
+export async function updateApartmentInfo(buildingId, aptNumber, patch) {
+  if (!isValidApartment(buildingId, aptNumber)) {
+    throw new Error('Некорректный корпус или номер квартиры');
+  }
+  const key = `${buildingId}:${aptNumber}`;
+  return enqueue(key, async () => {
+    const meta = await readApartmentMeta(buildingId, aptNumber);
+    if (typeof patch.status === 'string') {
+      meta.status = patch.status;
+    }
+    if (typeof patch.note === 'string') {
+      meta.note = patch.note;
+    }
+    meta.updatedAt = new Date().toISOString();
+    return writeApartmentMeta(buildingId, aptNumber, meta);
+  });
+}
+
+export async function addPhotosToApartment(buildingId, aptNumber, files, { caption = '', tag = 'Общий вид' } = {}) {
+  if (!isValidApartment(buildingId, aptNumber)) {
+    throw new Error('Некорректный корпус или номер квартиры');
+  }
+  const key = `${buildingId}:${aptNumber}`;
+  return enqueue(key, async () => {
+    const meta = await readApartmentMeta(buildingId, aptNumber);
+    const now = new Date().toISOString();
+    const added = [];
+
+    for (const file of files) {
+      const id = `p_${crypto.randomBytes(6).toString('hex')}`;
+      const photo = {
+        id,
+        filename: file.filename,
+        originalName: file.originalname || file.filename,
+        caption: typeof caption === 'string' ? caption.trim() : '',
+        tag: typeof tag === 'string' && tag.trim() ? tag.trim() : 'Общий вид',
+        size: file.size,
+        mimeType: file.mimetype || 'image/jpeg',
+        createdAt: now,
+        updatedAt: now,
+      };
+      meta.photos.push(photo);
+      added.push(photo);
+    }
+
+    if (meta.status === 'not_started' && meta.photos.length > 0) {
+      meta.status = 'in_progress';
+    }
+    meta.updatedAt = now;
+    await writeApartmentMeta(buildingId, aptNumber, meta);
+    return { meta, added };
+  });
+}
+
+export async function updatePhotoMeta(buildingId, aptNumber, photoId, patch) {
+  if (!isValidApartment(buildingId, aptNumber)) {
+    throw new Error('Некорректный корпус или номер квартиры');
+  }
+  const key = `${buildingId}:${aptNumber}`;
+  return enqueue(key, async () => {
+    const meta = await readApartmentMeta(buildingId, aptNumber);
+    const photo = meta.photos.find((p) => p.id === photoId);
+    if (!photo) {
+      throw new Error('Фото не найдено');
+    }
+    if (typeof patch.caption === 'string') {
+      photo.caption = patch.caption;
+    }
+    if (typeof patch.tag === 'string') {
+      photo.tag = patch.tag;
+    }
+    const now = new Date().toISOString();
+    photo.updatedAt = now;
+    meta.updatedAt = now;
+    await writeApartmentMeta(buildingId, aptNumber, meta);
+    return photo;
+  });
+}
+
+export async function batchUpdateCaptions(buildingId, aptNumber, updates) {
+  if (!isValidApartment(buildingId, aptNumber)) {
+    throw new Error('Некорректный корпус или номер квартиры');
+  }
+  const key = `${buildingId}:${aptNumber}`;
+  return enqueue(key, async () => {
+    const meta = await readApartmentMeta(buildingId, aptNumber);
+    const now = new Date().toISOString();
+    for (const item of updates) {
+      const photo = meta.photos.find((p) => p.id === item.id);
+      if (photo) {
+        if (typeof item.caption === 'string') photo.caption = item.caption;
+        if (typeof item.tag === 'string') photo.tag = item.tag;
+        photo.updatedAt = now;
+      }
+    }
+    meta.updatedAt = now;
+    await writeApartmentMeta(buildingId, aptNumber, meta);
+    return meta;
+  });
+}
+
+export async function deletePhoto(buildingId, aptNumber, photoId) {
+  if (!isValidApartment(buildingId, aptNumber)) {
+    throw new Error('Некорректный корпус или номер квартиры');
+  }
+  const key = `${buildingId}:${aptNumber}`;
+  return enqueue(key, async () => {
+    const meta = await readApartmentMeta(buildingId, aptNumber);
+    const idx = meta.photos.findIndex((p) => p.id === photoId);
+    if (idx === -1) {
+      throw new Error('Фото не найдено');
+    }
+    const [removed] = meta.photos.splice(idx, 1);
+    const filePath = path.join(getApartmentDir(buildingId, aptNumber), removed.filename);
+    try {
+      if (fs.existsSync(filePath)) {
+        await fsp.unlink(filePath);
+      }
+    } catch {
+      // ignore missing file
+    }
+    meta.updatedAt = new Date().toISOString();
+    await writeApartmentMeta(buildingId, aptNumber, meta);
+    return { removed, meta };
+  });
+}
+
+export function sanitizeFilenamePart(str) {
+  if (!str) return '';
+  return str
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+    .replace(/\s+/g, '_')
+    .slice(0, 60);
+}
+
+export function buildDownloadPhotoName(aptNumber, photo, index = null) {
+  const ext = path.extname(photo.filename) || '.jpg';
+  const prefix = index !== null ? `${String(index + 1).padStart(2, '0')}_` : '';
+  const captionPart = sanitizeFilenamePart(photo.caption);
+  if (captionPart) {
+    return `${prefix}kv${aptNumber}_${captionPart}${ext}`;
+  }
+  const origBase = sanitizeFilenamePart(path.basename(photo.originalName || photo.filename, ext));
+  return `${prefix}kv${aptNumber}_${origBase || photo.id}${ext}`;
+}
+
+export function escapeHtml(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function buildApartmentCaptionsTxt(building, meta) {
+  const lines = [
+    `ФОТООТЧЁТ: ${building.name}, Квартира №${meta.apartmentNumber}`,
+    `Статус: ${meta.status}`,
+    meta.note ? `Примечание к квартире: ${meta.note}` : null,
+    `Всего фотографий: ${meta.photos.length}`,
+    `Дата формирования: ${new Date().toLocaleString('ru-RU')}`,
+    '='.repeat(60),
+    '',
+  ].filter((x) => x !== null);
+
+  meta.photos.forEach((p, idx) => {
+    const fileName = buildDownloadPhotoName(meta.apartmentNumber, p, idx);
+    lines.push(`${idx + 1}. Файл: ${fileName}`);
+    lines.push(`   Оригинал: ${p.originalName}`);
+    lines.push(`   Категория: ${p.tag || 'Общий вид'}`);
+    lines.push(`   Подпись: ${p.caption ? p.caption : '— без подписи —'}`);
+    lines.push(`   Загружено: ${new Date(p.createdAt).toLocaleString('ru-RU')}`);
+    lines.push('');
+  });
+
+  return lines.join('\n');
+}
+
+export function buildApartmentOfflineHtml(building, meta) {
+  const cards = meta.photos
+    .map((p, idx) => {
+      const fileName = buildDownloadPhotoName(meta.apartmentNumber, p, idx);
+      return `
+        <div class="card">
+          <div class="img-wrap">
+            <img src="./${escapeHtml(fileName)}" alt="${escapeHtml(p.caption || p.originalName)}" />
+          </div>
+          <div class="meta">
+            <div class="tag">${escapeHtml(p.tag || 'Общий вид')} · #${idx + 1}</div>
+            <div class="caption">${p.caption ? escapeHtml(p.caption) : '<em>Без подписи</em>'}</div>
+            <div class="date">${escapeHtml(new Date(p.createdAt).toLocaleString('ru-RU'))}</div>
+          </div>
+        </div>
+      `;
+    })
+    .join('\n');
+
+  return `<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(building.name)} — Квартира №${meta.apartmentNumber}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 24px; color: #0f172a; background: #fff; }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    .sub { color: #475569; margin-bottom: 18px; font-size: 14px; }
+    .note { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 20px; font-size: 14px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+    .card { border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; break-inside: avoid; }
+    .img-wrap { background: #f1f5f9; aspect-ratio: 4/3; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .img-wrap img { width: 100%; height: 100%; object-fit: cover; }
+    .meta { padding: 12px; }
+    .tag { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #2563eb; font-weight: 600; margin-bottom: 4px; }
+    .caption { font-size: 14px; font-weight: 500; margin-bottom: 6px; line-height: 1.4; }
+    .date { font-size: 12px; color: #64748b; }
+    @media print { body { margin: 12px; } }
+  </style>
+</head>
+<body>
+  <h1>${escapeHtml(building.name)} — Квартира №${meta.apartmentNumber}</h1>
+  <div class="sub">Фотографий: ${meta.photos.length} · Сформировано: ${escapeHtml(new Date().toLocaleString('ru-RU'))}</div>
+  ${meta.note ? `<div class="note"><strong>Примечание:</strong> ${escapeHtml(meta.note)}</div>` : ''}
+  <div class="grid">${cards}</div>
+</body>
+</html>`;
+}
