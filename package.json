@@ -1,0 +1,17 @@
+{
+  "name": "ostrov8",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Остров 8 — сайт отчётов о помещениях: 3 корпуса, 614 квартир, сканирование и перенос отчётов выдачи ключей",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "seed": "node server/seed.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "multer": "^1.4.5-lts.1",
+    "qrcode": "^1.5.4",
+    "xlsx": "^0.18.5"
+  }
+}
