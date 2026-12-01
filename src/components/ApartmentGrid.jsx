@@ -7,15 +7,32 @@ import {
   Printer,
   LayoutGrid,
   List,
+  Grid3X3,
   ArrowRight,
   Image as ImageIcon,
   MessageSquareText,
+  Star,
+  CheckSquare,
+  Square,
+  FileSpreadsheet,
+  FileText,
 } from 'lucide-react';
-import { downloadBuildingZip } from '../api.js';
-import { STATUS_CONFIG, pluralizeApartments, pluralizePhotos } from '../utils.js';
+import {
+  batchUpdateApartments,
+  downloadBuildingZip,
+  fetchBuildingReportData,
+} from '../api.js';
+import {
+  SPECIAL_FLAGS,
+  STATUS_CONFIG,
+  addActivityLog,
+  pluralizeApartments,
+  pluralizePhotos,
+} from '../utils.js';
 
 const FILTER_OPTIONS = [
   { id: 'all', label: 'Все' },
+  { id: 'favorite', label: '★ Избранное' },
   { id: 'with_photos', label: 'С фото' },
   { id: 'empty', label: 'Без фото' },
   { id: 'in_progress', label: 'В работе' },
@@ -28,29 +45,26 @@ export default function ApartmentGrid({
   apartments,
   stats,
   loading,
+  settings,
   onOpenApartment,
   onOpenBuildingPrintReport,
+  onRefresh,
 }) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
-  const [viewMode, setViewMode] = useState('grid');
+  const [viewMode, setViewMode] = useState('grid'); // grid | list | chess
   const [includeEmptyInZip, setIncludeEmptyInZip] = useState(false);
-  const [downloadingZip, setDownloadingZip] = useState(false);
+  const [busyExport, setBusyExport] = useState(false);
 
-  const handleDownloadBuildingZip = async () => {
-    setDownloadingZip(true);
-    try {
-      await downloadBuildingZip(building.id, !includeEmptyInZip);
-    } catch (err) {
-      alert(err.message);
-    } finally {
-      setDownloadingZip(false);
-    }
-  };
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedApts, setSelectedApts] = useState(new Set());
+  const [bulkStatus, setBulkStatus] = useState('');
+  const [bulkFlag, setBulkFlag] = useState('');
 
   const filteredApartments = useMemo(() => {
     const q = search.trim().toLowerCase();
     return apartments.filter((apt) => {
+      if (filter === 'favorite' && !apt.favorite) return false;
       if (filter === 'with_photos' && apt.photoCount === 0) return false;
       if (filter === 'empty' && apt.photoCount > 0) return false;
       if (
@@ -59,6 +73,9 @@ export default function ApartmentGrid({
       ) {
         return false;
       }
+      if (SPECIAL_FLAGS.some((f) => f.id === filter)) {
+        if (!(apt.flags || []).includes(filter)) return false;
+      }
 
       if (!q) return true;
       const numStr = String(apt.apartmentNumber);
@@ -66,26 +83,128 @@ export default function ApartmentGrid({
         numStr.includes(q) ||
         `кв ${numStr}`.includes(q) ||
         `кв.${numStr}`.includes(q) ||
-        (apt.note && apt.note.toLowerCase().includes(q))
+        (apt.note && apt.note.toLowerCase().includes(q)) ||
+        (apt.inspector && apt.inspector.toLowerCase().includes(q))
       );
     });
   }, [apartments, filter, search]);
+
+  const chessFloors = useMemo(() => {
+    const perFloor = Math.max(2, Number(settings?.perFloor) || 8);
+    const floors = [];
+    for (let i = 0; i < filteredApartments.length; i += perFloor) {
+      floors.push({
+        floorNum: Math.floor(i / perFloor) + 1,
+        items: filteredApartments.slice(i, i + perFloor),
+      });
+    }
+    return floors.reverse();
+  }, [filteredApartments, settings?.perFloor]);
 
   const handleQuickJump = (e) => {
     e.preventDefault();
     const num = Number(search.replace(/\D/g, ''));
     if (!num) return;
     const found = apartments.find((a) => a.apartmentNumber === num);
-    if (found) {
-      onOpenApartment(found.apartmentNumber);
+    if (found) onOpenApartment(found.apartmentNumber);
+  };
+
+  const getActiveExportOpts = () => {
+    if (selectedApts.size > 0) {
+      return { apartments: Array.from(selectedApts), onlyWithPhotos: false };
+    }
+    if (SPECIAL_FLAGS.some((f) => f.id === filter)) {
+      return { flag: filter, onlyWithPhotos: false };
+    }
+    if (filter === 'in_progress' || filter === 'issues' || filter === 'done') {
+      return { status: filter, onlyWithPhotos: false };
+    }
+    return { onlyWithPhotos: !includeEmptyInZip };
+  };
+
+  const handleDownloadBuildingZip = async () => {
+    setBusyExport(true);
+    try {
+      await downloadBuildingZip(building.id, getActiveExportOpts());
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setBusyExport(false);
+    }
+  };
+
+  const handleExportBuildingExcel = async () => {
+    setBusyExport(true);
+    try {
+      const [{ exportToExcelXlsx }, data] = await Promise.all([
+        import('../exporters.js'),
+        fetchBuildingReportData(building.id, getActiveExportOpts()),
+      ]);
+      await exportToExcelXlsx({
+        filename: `Корпус_${building.id}_отчёт.xlsx`,
+        sheetName: building.name,
+        apartments: data.apartments,
+      });
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setBusyExport(false);
+    }
+  };
+
+  const handleExportBuildingWord = async () => {
+    setBusyExport(true);
+    try {
+      const [{ exportToWordDocx }, data] = await Promise.all([
+        import('../exporters.js'),
+        fetchBuildingReportData(building.id, getActiveExportOpts()),
+      ]);
+      await exportToWordDocx({
+        filename: `Корпус_${building.id}_акт.docx`,
+        title: `Фотоотчёт — ${building.name}`,
+        projectTitle: settings?.projectTitle,
+        apartments: data.apartments,
+      });
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setBusyExport(false);
+    }
+  };
+
+  const toggleSelectApt = (aptNum) => {
+    setSelectedApts((prev) => {
+      const next = new Set(prev);
+      if (next.has(aptNum)) next.delete(aptNum);
+      else next.add(aptNum);
+      return next;
+    });
+  };
+
+  const handleBatchApply = async (mode = 'apply') => {
+    if (selectedApts.size === 0) return;
+    const patch = {};
+    if (bulkStatus) patch.status = bulkStatus;
+    if (bulkFlag && mode === 'apply') patch.addFlag = bulkFlag;
+    if (bulkFlag && mode === 'remove') patch.removeFlag = bulkFlag;
+    if (!patch.status && !patch.addFlag && !patch.removeFlag) return;
+    try {
+      await batchUpdateApartments(building.id, Array.from(selectedApts), patch);
+      addActivityLog('Массовое обновление', `${building.name}: ${selectedApts.size} кв.`);
+      setSelectedApts(new Set());
+      setSelectMode(false);
+      await onRefresh();
+    } catch (err) {
+      alert(err.message);
     }
   };
 
   if (!building) return null;
 
+  const fc = stats?.flagCounts || {};
+
   return (
-    <div className="space-y-5">
-      {/* Toolbar & Building Actions */}
+    <div className="space-y-4">
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
@@ -105,39 +224,59 @@ export default function ApartmentGrid({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-600">
               <input
                 type="checkbox"
                 checked={includeEmptyInZip}
                 onChange={(e) => setIncludeEmptyInZip(e.target.checked)}
-                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                className="rounded border-slate-300 text-blue-600"
               />
-              включая пустые папки
+              включая пустые
             </label>
 
             <button
               type="button"
-              disabled={downloadingZip}
+              disabled={busyExport}
               onClick={handleDownloadBuildingZip}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:opacity-50 sm:text-sm"
             >
               <Download className="h-4 w-4" />
-              {downloadingZip ? 'Подготовка ZIP...' : 'Выгрузить корпус (ZIP)'}
+              {selectedApts.size > 0 ? `ZIP (${selectedApts.size})` : 'ZIP'}
             </button>
 
             <button
               type="button"
-              onClick={onOpenBuildingPrintReport}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-xs transition hover:bg-slate-50"
+              disabled={busyExport}
+              onClick={handleExportBuildingExcel}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 sm:text-sm"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Excel
+            </button>
+
+            <button
+              type="button"
+              disabled={busyExport}
+              onClick={handleExportBuildingWord}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 sm:text-sm"
+            >
+              <FileText className="h-4 w-4" />
+              Word
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenBuildingPrintReport(getActiveExportOpts())}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:text-sm"
             >
               <Printer className="h-4 w-4 text-slate-500" />
-              Печатный отчёт
+              PDF
             </button>
           </div>
         </div>
 
-        {/* Search & Filter Row */}
+        {/* Search + View Switcher */}
         <div className="mt-4 flex flex-col gap-3 border-t border-slate-100 pt-4 md:flex-row md:items-center md:justify-between">
           <form onSubmit={handleQuickJump} className="relative flex w-full max-w-sm items-center">
             <Search className="pointer-events-none absolute left-3 h-4 w-4 text-slate-400" />
@@ -145,8 +284,8 @@ export default function ApartmentGrid({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={`Поиск или номер кв. (${building.from}–${building.to})...`}
-              className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-20 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+              placeholder={`Номер кв. (${building.from}–${building.to}) или примечание...`}
+              className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-20 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
             />
             {search.trim() && apartments.some((a) => String(a.apartmentNumber) === search.trim()) && (
               <button
@@ -158,23 +297,24 @@ export default function ApartmentGrid({
             )}
           </form>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {FILTER_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setFilter(opt.id)}
-                  className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-                    filter === opt.id
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {!settings?.readOnlyMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectMode((v) => !v);
+                  setSelectedApts(new Set());
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                  selectMode
+                    ? 'border-blue-600 bg-blue-50 text-blue-700'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                {selectMode ? 'Отмена выбора' : 'Выбрать квартиры'}
+              </button>
+            )}
 
             <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
               <button
@@ -185,7 +325,7 @@ export default function ApartmentGrid({
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-500 hover:text-slate-700'
                 }`}
-                title="Вид папок (сетка)"
+                title="Папки (сетка)"
               >
                 <LayoutGrid className="h-4 w-4" />
               </button>
@@ -197,13 +337,122 @@ export default function ApartmentGrid({
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-500 hover:text-slate-700'
                 }`}
-                title="Табличный список"
+                title="Таблица"
               >
                 <List className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('chess')}
+                className={`rounded-md p-1.5 transition ${
+                  viewMode === 'chess'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+                title="Шахматка по этажам"
+              >
+                <Grid3X3 className="h-4 w-4" />
               </button>
             </div>
           </div>
         </div>
+
+        {/* Status & Special Flag Filters */}
+        <div className="mt-3 flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {FILTER_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setFilter(opt.id)}
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                  filter === opt.id
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              Особые отметки:
+            </span>
+            {SPECIAL_FLAGS.map((sf) => (
+              <button
+                key={sf.id}
+                type="button"
+                onClick={() => setFilter(filter === sf.id ? 'all' : sf.id)}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  filter === sf.id ? sf.activeBtn : sf.badgeClass
+                }`}
+              >
+                {sf.label} ({fc[sf.id] || 0})
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Mass Selection Toolbar */}
+        {selectMode && (
+          <div className="mt-3 flex flex-col gap-2 rounded-xl border border-blue-200 bg-blue-50 p-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-3 text-xs font-semibold text-blue-900">
+              <span>Выбрано: {selectedApts.size}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedApts(new Set(filteredApartments.map((a) => a.apartmentNumber)))
+                }
+                className="underline"
+              >
+                Выделить отфильтрованные ({filteredApartments.length})
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={bulkStatus}
+                onChange={(e) => setBulkStatus(e.target.value)}
+                className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-xs"
+              >
+                <option value="">Статус (не менять)</option>
+                <option value="not_started">Не начато</option>
+                <option value="in_progress">В работе</option>
+                <option value="issues">Есть замечания</option>
+                <option value="done">Готово</option>
+              </select>
+              <select
+                value={bulkFlag}
+                onChange={(e) => setBulkFlag(e.target.value)}
+                className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-xs"
+              >
+                <option value="">Отметка (не менять)</option>
+                {SPECIAL_FLAGS.map((sf) => (
+                  <option key={sf.id} value={sf.id}>
+                    {sf.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => handleBatchApply('apply')}
+                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                Применить
+              </button>
+              {bulkFlag && (
+                <button
+                  type="button"
+                  onClick={() => handleBatchApply('remove')}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+                >
+                  Снять отметку
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Content */}
@@ -214,36 +463,101 @@ export default function ApartmentGrid({
       ) : filteredApartments.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center">
           <p className="text-base font-medium text-slate-700">Квартиры по фильтру не найдены</p>
-          <p className="mt-1 text-sm text-slate-500">Попробуйте сбросить фильтр или изменить номер поиска.</p>
           <button
             type="button"
             onClick={() => {
               setSearch('');
               setFilter('all');
             }}
-            className="mt-4 rounded-lg bg-slate-100 px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-200"
+            className="mt-3 rounded-lg bg-slate-100 px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-200"
           >
             Сбросить фильтры
           </button>
+        </div>
+      ) : viewMode === 'chess' ? (
+        <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="mb-2 flex items-center justify-between text-xs text-slate-500">
+            <span>Шахматка ({settings?.perFloor || 8} кв. на этаже)</span>
+            <span>Нажмите на ячейку, чтобы открыть папку квартиры</span>
+          </div>
+          <div className="space-y-2 overflow-x-auto">
+            {chessFloors.map((fl) => (
+              <div key={fl.floorNum} className="flex items-center gap-2">
+                <div className="w-16 shrink-0 text-right text-xs font-semibold text-slate-400">
+                  Эт. {fl.floorNum}
+                </div>
+                <div className="flex flex-1 flex-wrap gap-1.5">
+                  {fl.items.map((apt) => {
+                    const st = STATUS_CONFIG[apt.status] || STATUS_CONFIG.not_started;
+                    const isSel = selectedApts.has(apt.apartmentNumber);
+                    return (
+                      <button
+                        key={apt.apartmentNumber}
+                        type="button"
+                        onClick={() =>
+                          selectMode
+                            ? toggleSelectApt(apt.apartmentNumber)
+                            : onOpenApartment(apt.apartmentNumber)
+                        }
+                        className={`relative flex min-w-[76px] flex-col rounded-lg border px-2 py-1.5 text-left transition ${
+                          isSel ? 'ring-2 ring-blue-600' : ''
+                        } ${st.cellBg}`}
+                      >
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span>Кв.{apt.apartmentNumber}</span>
+                          {apt.photoCount > 0 && (
+                            <span className="text-[10px] font-semibold opacity-75">
+                              {apt.photoCount}ф
+                            </span>
+                          )}
+                        </div>
+                        {(apt.flags || []).length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-0.5">
+                            {apt.flags.map((fid) => {
+                              const sf = SPECIAL_FLAGS.find((x) => x.id === fid);
+                              return (
+                                <span
+                                  key={fid}
+                                  className="rounded bg-white/80 px-1 text-[9px] font-semibold text-slate-800"
+                                >
+                                  {sf?.short || fid}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       ) : viewMode === 'grid' ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
           {filteredApartments.map((apt) => {
             const st = STATUS_CONFIG[apt.status] || STATUS_CONFIG.not_started;
             const hasPhotos = apt.photoCount > 0;
+            const isSel = selectedApts.has(apt.apartmentNumber);
 
             return (
               <button
                 key={`${apt.buildingId}-${apt.apartmentNumber}`}
                 type="button"
-                onClick={() => onOpenApartment(apt.apartmentNumber)}
+                onClick={() =>
+                  selectMode
+                    ? toggleSelectApt(apt.apartmentNumber)
+                    : onOpenApartment(apt.apartmentNumber)
+                }
                 className={`group flex flex-col overflow-hidden rounded-xl border text-left transition hover:-translate-y-0.5 hover:shadow-md ${
-                  hasPhotos
-                    ? 'border-blue-200 bg-white'
-                    : 'border-slate-200 bg-white hover:border-slate-300'
+                  isSel
+                    ? 'border-blue-600 ring-2 ring-blue-600/30'
+                    : hasPhotos
+                      ? 'border-blue-200 bg-white'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
                 }`}
               >
-                {/* Thumbnail or Folder Icon Header */}
                 <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100">
                   {apt.coverPhotoUrl ? (
                     <img
@@ -259,9 +573,20 @@ export default function ApartmentGrid({
                     </div>
                   )}
 
-                  <div className="absolute top-2 left-2 rounded-md bg-slate-900/75 px-2 py-0.5 text-xs font-bold text-white backdrop-blur-xs">
-                    Кв. {apt.apartmentNumber}
+                  <div className="absolute top-2 left-2 flex items-center gap-1">
+                    {selectMode && (
+                      <span className="rounded bg-white/95 p-0.5 text-blue-600">
+                        {isSel ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
+                      </span>
+                    )}
+                    <span className="rounded-md bg-slate-900/75 px-2 py-0.5 text-xs font-bold text-white backdrop-blur-xs">
+                      Кв. {apt.apartmentNumber}
+                    </span>
                   </div>
+
+                  {apt.favorite && (
+                    <Star className="absolute top-2 right-2 h-4 w-4 fill-amber-400 text-amber-400 drop-shadow" />
+                  )}
 
                   {hasPhotos && (
                     <div className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-white/90 px-1.5 py-0.5 text-[11px] font-semibold text-slate-800 shadow-xs">
@@ -271,24 +596,36 @@ export default function ApartmentGrid({
                   )}
                 </div>
 
-                {/* Folder Card Footer */}
                 <div className="flex flex-1 flex-col justify-between p-2.5">
-                  <div className="flex items-center justify-between gap-1">
+                  <div className="space-y-1.5">
                     <span
                       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${st.bg}`}
                     >
                       <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
                       {st.label}
                     </span>
+
+                    {(apt.flags || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {apt.flags.map((fid) => {
+                          const sf = SPECIAL_FLAGS.find((x) => x.id === fid);
+                          return (
+                            <span
+                              key={fid}
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${sf?.badgeClass || ''}`}
+                            >
+                              {sf?.label || fid}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
                     <span>{hasPhotos ? pluralizePhotos(apt.photoCount) : 'Нет фото'}</span>
                     {hasPhotos && (
-                      <span
-                        className="inline-flex items-center gap-0.5 text-slate-500"
-                        title="Подписано фото"
-                      >
+                      <span className="inline-flex items-center gap-0.5 text-slate-500">
                         <MessageSquareText className="h-3 w-3" />
                         {apt.captionedCount}/{apt.photoCount}
                       </span>
@@ -305,10 +642,11 @@ export default function ApartmentGrid({
             <table className="min-w-full divide-y divide-slate-200 text-sm">
               <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Папка / Квартира</th>
+                  {selectMode && <th className="px-3 py-3">✓</th>}
+                  <th className="px-4 py-3">Квартира</th>
                   <th className="px-4 py-3">Статус</th>
-                  <th className="px-4 py-3">Фотографий</th>
-                  <th className="px-4 py-3">Подписи</th>
+                  <th className="px-4 py-3">Особые отметки</th>
+                  <th className="px-4 py-3">Фото</th>
                   <th className="px-4 py-3">Примечание</th>
                   <th className="px-4 py-3 text-right">Действие</th>
                 </tr>
@@ -316,23 +654,31 @@ export default function ApartmentGrid({
               <tbody className="divide-y divide-slate-100">
                 {filteredApartments.map((apt) => {
                   const st = STATUS_CONFIG[apt.status] || STATUS_CONFIG.not_started;
+                  const isSel = selectedApts.has(apt.apartmentNumber);
                   return (
                     <tr
                       key={`${apt.buildingId}-${apt.apartmentNumber}`}
-                      onClick={() => onOpenApartment(apt.apartmentNumber)}
+                      onClick={() =>
+                        selectMode
+                          ? toggleSelectApt(apt.apartmentNumber)
+                          : onOpenApartment(apt.apartmentNumber)
+                      }
                       className="cursor-pointer transition hover:bg-blue-50/40"
                     >
+                      {selectMode && (
+                        <td className="px-3 py-3 text-blue-600">
+                          {isSel ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
+                        </td>
+                      )}
                       <td className="px-4 py-3 font-semibold text-slate-900">
-                        <div className="flex items-center gap-2.5">
+                        <div className="flex items-center gap-2">
                           {apt.photoCount > 0 ? (
                             <FolderCheck className="h-4 w-4 text-blue-600" />
                           ) : (
                             <Folder className="h-4 w-4 text-amber-500" />
                           )}
-                          <span>Квартира №{apt.apartmentNumber}</span>
-                          <span className="text-xs font-normal text-slate-400">
-                            ({apt.folderName})
-                          </span>
+                          <span>Кв. №{apt.apartmentNumber}</span>
+                          {apt.favorite && <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />}
                         </div>
                       </td>
                       <td className="px-4 py-3">
@@ -343,16 +689,30 @@ export default function ApartmentGrid({
                           {st.label}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-slate-700">{apt.photoCount}</td>
-                      <td className="px-4 py-3 text-slate-600">
-                        {apt.photoCount > 0 ? `${apt.captionedCount} из ${apt.photoCount}` : '—'}
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-1">
+                          {(apt.flags || []).map((fid) => {
+                            const sf = SPECIAL_FLAGS.find((x) => x.id === fid);
+                            return (
+                              <span
+                                key={fid}
+                                className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${sf?.badgeClass || ''}`}
+                              >
+                                {sf?.label || fid}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">
+                        {apt.photoCount} ({apt.captionedCount} подп.)
                       </td>
                       <td className="max-w-xs truncate px-4 py-3 text-slate-500">
                         {apt.note || '—'}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <span className="text-xs font-medium text-blue-600 hover:underline">
-                          Открыть папку →
+                          Открыть →
                         </span>
                       </td>
                     </tr>

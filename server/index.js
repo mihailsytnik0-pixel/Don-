@@ -8,7 +8,9 @@ import crypto from 'node:crypto';
 import {
   BUILDINGS,
   APARTMENT_STATUSES,
+  SPECIAL_FLAGS,
   PHOTO_TAGS,
+  ROOM_OPTIONS,
   ROOT_DIR,
   STORAGE_DIR,
   getBuilding,
@@ -20,10 +22,15 @@ import {
   getBuildingSummary,
   readApartmentMeta,
   updateApartmentInfo,
+  batchUpdateApartments,
   addPhotosToApartment,
   updatePhotoMeta,
+  replacePhotoFile,
+  reorderPhotos,
   batchUpdateCaptions,
   deletePhoto,
+  searchAll,
+  getIssuesFeed,
   getApartmentDir,
   buildDownloadPhotoName,
   buildApartmentCaptionsTxt,
@@ -36,7 +43,6 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 function decodeOriginalName(name) {
   if (!name) return 'photo.jpg';
   try {
-    // Handle latin1-encoded UTF-8 filenames sent by some browsers/multipart parsers
     if (/[\u0080-\u00ff]/.test(name) && !/[\u0400-\u04ff]/.test(name)) {
       return Buffer.from(name, 'latin1').toString('utf8');
     }
@@ -75,7 +81,7 @@ const uploadStorage = multer.diskStorage({
 const upload = multer({
   storage: uploadStorage,
   limits: {
-    fileSize: 25 * 1024 * 1024, // 25 MB per photo
+    fileSize: 25 * 1024 * 1024,
     files: 50,
   },
   fileFilter: (req, file, cb) => {
@@ -103,30 +109,60 @@ function csvEscape(val) {
   return s;
 }
 
+function flagLabelsText(flags = []) {
+  return flags
+    .map((fid) => SPECIAL_FLAGS.find((sf) => sf.id === fid)?.label || fid)
+    .join(', ');
+}
+
 async function createApp() {
   await initializeStorageFolders();
 
   const app = express();
-  app.use(express.json({ limit: '5mb' }));
+  app.use((req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+  });
+  app.use(express.json({ limit: '10mb' }));
 
-  // Serve stored photos directly
   app.use('/media', express.static(STORAGE_DIR, { maxAge: '1h' }));
 
-  // Overview of all buildings and config
   app.get('/api/overview', async (req, res) => {
     try {
       const buildings = await getAllBuildingsOverview();
       res.json({
         buildings,
         statuses: APARTMENT_STATUSES,
+        specialFlags: SPECIAL_FLAGS,
         tags: PHOTO_TAGS,
+        rooms: ROOM_OPTIONS,
       });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  // List apartments for a building
+  app.get('/api/search', async (req, res) => {
+    try {
+      const data = await searchAll(req.query.q);
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/issues', async (req, res) => {
+    try {
+      const data = await getIssuesFeed();
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   app.get('/api/buildings/:buildingId/apartments', async (req, res) => {
     try {
       const data = await getBuildingSummary(req.params.buildingId);
@@ -136,19 +172,40 @@ async function createApp() {
     }
   });
 
-  // Printable report data for entire building (apartments that have photos or notes)
+  app.post('/api/buildings/:buildingId/batch-update', async (req, res) => {
+    try {
+      const { apartments = [], patch = {} } = req.body || {};
+      const updated = await batchUpdateApartments(req.params.buildingId, apartments, patch);
+      res.json({ updatedCount: updated.length });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   app.get('/api/buildings/:buildingId/report-data', async (req, res) => {
     try {
       const b = getBuilding(req.params.buildingId);
       if (!b) return res.status(404).json({ error: 'Корпус не найден' });
       const onlyWithPhotos = req.query.onlyWithPhotos !== 'false';
+      const aptFilter = req.query.apartments
+        ? new Set(String(req.query.apartments).split(',').map((x) => Number(x.trim())))
+        : null;
+      const statusFilter = req.query.status || null;
+      const flagFilter = req.query.flag || null;
+
       const items = [];
       for (let apt = b.from; apt <= b.to; apt++) {
+        if (aptFilter && !aptFilter.has(apt)) continue;
         const meta = await readApartmentMeta(b.id, apt);
-        if (onlyWithPhotos && meta.photos.length === 0 && !meta.note) continue;
+        if (statusFilter && meta.status !== statusFilter) continue;
+        if (flagFilter && !meta.flags.includes(flagFilter)) continue;
+        if (onlyWithPhotos && meta.photos.length === 0 && !meta.note && meta.flags.length === 0) {
+          continue;
+        }
         const folderPrefix = `/media/korpus-${b.id}/kv-${String(apt).padStart(3, '0')}`;
         items.push({
           ...meta,
+          buildingName: b.name,
           photos: meta.photos.map((p) => ({
             ...p,
             url: `${folderPrefix}/${encodeURIComponent(p.filename)}`,
@@ -161,7 +218,6 @@ async function createApp() {
     }
   });
 
-  // Single apartment folder details
   app.get('/api/buildings/:buildingId/apartments/:aptNum', async (req, res) => {
     try {
       const { buildingId, aptNum } = req.params;
@@ -186,7 +242,6 @@ async function createApp() {
     }
   });
 
-  // Update apartment status / note
   app.patch('/api/buildings/:buildingId/apartments/:aptNum', async (req, res) => {
     try {
       const { buildingId, aptNum } = req.params;
@@ -197,7 +252,6 @@ async function createApp() {
     }
   });
 
-  // Upload photos into apartment folder
   app.post('/api/buildings/:buildingId/apartments/:aptNum/photos', (req, res) => {
     upload.array('photos', 50)(req, res, async (uploadErr) => {
       if (uploadErr) {
@@ -216,6 +270,9 @@ async function createApp() {
 
         const caption = typeof req.body?.caption === 'string' ? req.body.caption : '';
         const tag = typeof req.body?.tag === 'string' ? req.body.tag : 'Общий вид';
+        const room = typeof req.body?.room === 'string' ? req.body.room : 'Общее';
+        const role = typeof req.body?.role === 'string' ? req.body.role : 'normal';
+        const pairId = typeof req.body?.pairId === 'string' && req.body.pairId ? req.body.pairId : null;
 
         let perFileCaptions = null;
         if (typeof req.body?.captions === 'string') {
@@ -226,12 +283,14 @@ async function createApp() {
           }
         }
 
-        const { meta, added } = await addPhotosToApartment(buildingId, aptNum, normalizedFiles, {
+        const { added } = await addPhotosToApartment(buildingId, aptNum, normalizedFiles, {
           caption,
           tag,
+          room,
+          role,
+          pairId,
         });
 
-        // Apply per-file captions if provided
         if (Array.isArray(perFileCaptions) && perFileCaptions.length > 0) {
           const updates = added
             .map((photo, idx) => ({
@@ -263,7 +322,31 @@ async function createApp() {
     });
   });
 
-  // Update single photo caption / tag
+  app.put('/api/buildings/:buildingId/apartments/:aptNum/photos/:photoId/image', (req, res) => {
+    upload.single('photo')(req, res, async (uploadErr) => {
+      if (uploadErr) return res.status(400).json({ error: uploadErr.message });
+      try {
+        if (!req.file) return res.status(400).json({ error: 'Файл не передан' });
+        const { buildingId, aptNum, photoId } = req.params;
+        const updated = await replacePhotoFile(buildingId, aptNum, photoId, req.file);
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err.message });
+      }
+    });
+  });
+
+  app.post('/api/buildings/:buildingId/apartments/:aptNum/photos/reorder', async (req, res) => {
+    try {
+      const { buildingId, aptNum } = req.params;
+      const orderedIds = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds : [];
+      const meta = await reorderPhotos(buildingId, aptNum, orderedIds);
+      res.json(meta);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   app.patch('/api/buildings/:buildingId/apartments/:aptNum/photos/:photoId', async (req, res) => {
     try {
       const { buildingId, aptNum, photoId } = req.params;
@@ -274,7 +357,6 @@ async function createApp() {
     }
   });
 
-  // Batch update captions / tags
   app.post('/api/buildings/:buildingId/apartments/:aptNum/photos/batch-captions', async (req, res) => {
     try {
       const { buildingId, aptNum } = req.params;
@@ -286,7 +368,6 @@ async function createApp() {
     }
   });
 
-  // Delete photo
   app.delete('/api/buildings/:buildingId/apartments/:aptNum/photos/:photoId', async (req, res) => {
     try {
       const { buildingId, aptNum, photoId } = req.params;
@@ -297,7 +378,6 @@ async function createApp() {
     }
   });
 
-  // Download single photo with clean descriptive filename
   app.get('/api/buildings/:buildingId/apartments/:aptNum/photos/:photoId/download', async (req, res) => {
     try {
       const { buildingId, aptNum, photoId } = req.params;
@@ -316,7 +396,6 @@ async function createApp() {
     }
   });
 
-  // Export single apartment folder as ZIP
   app.get('/api/buildings/:buildingId/apartments/:aptNum/export-zip', async (req, res) => {
     try {
       const { buildingId, aptNum } = req.params;
@@ -365,12 +444,16 @@ async function createApp() {
     }
   });
 
-  // Export entire building as ZIP (with apartment folders + CSV summary)
   app.get('/api/buildings/:buildingId/export-zip', async (req, res) => {
     try {
       const building = getBuilding(req.params.buildingId);
       if (!building) return res.status(404).json({ error: 'Корпус не найден' });
       const onlyWithPhotos = req.query.onlyWithPhotos !== 'false';
+      const aptFilter = req.query.apartments
+        ? new Set(String(req.query.apartments).split(',').map((x) => Number(x.trim())))
+        : null;
+      const statusFilter = req.query.status || null;
+      const flagFilter = req.query.flag || null;
 
       const asciiName = `Korpus_${building.id}_otchet.zip`;
       const utf8Name = `Корпус_${building.id}_отчёт.zip`;
@@ -383,12 +466,28 @@ async function createApp() {
       archive.pipe(res);
 
       const csvRows = [
-        ['Корпус', 'Квартира', 'Статус', 'Файл', 'Категория', 'Подпись', 'Дата загрузки'].join(';'),
+        [
+          'Корпус',
+          'Квартира',
+          'Статус',
+          'Особые отметки',
+          'Проверяющий',
+          'Файл',
+          'Зона',
+          'Категория',
+          'Подпись',
+          'Дата загрузки',
+        ].join(';'),
       ];
 
       for (let apt = building.from; apt <= building.to; apt++) {
+        if (aptFilter && !aptFilter.has(apt)) continue;
         const meta = await readApartmentMeta(building.id, apt);
-        if (onlyWithPhotos && meta.photos.length === 0) continue;
+        if (statusFilter && meta.status !== statusFilter) continue;
+        if (flagFilter && !meta.flags.includes(flagFilter)) continue;
+        if (onlyWithPhotos && meta.photos.length === 0 && !aptFilter && !flagFilter && !statusFilter) {
+          continue;
+        }
 
         const aptFolder = `Корпус ${building.id}/Квартира ${String(apt).padStart(3, '0')}`;
         const aptDir = getApartmentDir(building.id, apt);
@@ -410,7 +509,10 @@ async function createApp() {
               building.name,
               apt,
               meta.status,
+              flagLabelsText(meta.flags),
+              meta.inspector || '',
               outName,
+              p.room || 'Общее',
               p.tag || '',
               p.caption || '',
               new Date(p.createdAt).toLocaleString('ru-RU'),
@@ -440,7 +542,6 @@ async function createApp() {
     }
   });
 
-  // Export ALL buildings as ZIP
   app.get('/api/export-zip', async (req, res) => {
     try {
       const onlyWithPhotos = req.query.onlyWithPhotos !== 'false';
@@ -453,13 +554,24 @@ async function createApp() {
       archive.pipe(res);
 
       const csvRows = [
-        ['Корпус', 'Квартира', 'Статус', 'Файл', 'Категория', 'Подпись', 'Дата загрузки'].join(';'),
+        [
+          'Корпус',
+          'Квартира',
+          'Статус',
+          'Особые отметки',
+          'Проверяющий',
+          'Файл',
+          'Зона',
+          'Категория',
+          'Подпись',
+          'Дата загрузки',
+        ].join(';'),
       ];
 
       for (const building of BUILDINGS) {
         for (let apt = building.from; apt <= building.to; apt++) {
           const meta = await readApartmentMeta(building.id, apt);
-          if (onlyWithPhotos && meta.photos.length === 0) continue;
+          if (onlyWithPhotos && meta.photos.length === 0 && meta.flags.length === 0) continue;
 
           const aptFolder = `Корпус ${building.id}/Квартира ${String(apt).padStart(3, '0')}`;
           const aptDir = getApartmentDir(building.id, apt);
@@ -481,7 +593,10 @@ async function createApp() {
                 building.name,
                 apt,
                 meta.status,
+                flagLabelsText(meta.flags),
+                meta.inspector || '',
                 outName,
+                p.room || 'Общее',
                 p.tag || '',
                 p.caption || '',
                 new Date(p.createdAt).toLocaleString('ru-RU'),

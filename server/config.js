@@ -22,6 +22,13 @@ export const APARTMENT_STATUSES = [
   { id: 'done', label: 'Готово' },
 ];
 
+export const SPECIAL_FLAGS = [
+  { id: 'door_defect', label: 'Дефект двери' },
+  { id: 'no_window', label: 'Отсутствие окна' },
+  { id: 'foreign_storage', label: 'Чужой склад' },
+  { id: 'no_key', label: 'Нет ключа' },
+];
+
 export const PHOTO_TAGS = [
   'Общий вид',
   'Черновые работы',
@@ -30,8 +37,22 @@ export const PHOTO_TAGS = [
   'Отделка',
   'Окна / Двери',
   'Счётчики / Узлы',
+  'Дефект двери',
+  'Отсутствие окна',
+  'Чужой склад',
+  'Нет ключа',
   'Замечание',
   'Устранено',
+];
+
+export const ROOM_OPTIONS = [
+  'Общее',
+  'Прихожая',
+  'Кухня',
+  'Комната 1',
+  'Комната 2',
+  'Санузел',
+  'Балкон',
 ];
 
 export function getBuilding(buildingId) {
