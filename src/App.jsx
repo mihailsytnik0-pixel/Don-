@@ -4,6 +4,7 @@ import {
   fetchBuildingApartments,
   fetchApartmentDetail,
   fetchBuildingReportData,
+  fetchChangelog,
   getOfflineQueueCount,
   replacePhotoImage,
   syncOfflineQueue,
@@ -11,10 +12,12 @@ import {
 } from './api.js';
 import {
   addActivityLog,
+  getPermissions,
   loadRecentApartments,
   loadSettings,
   pushRecentApartment,
   recordFlagSnapshot,
+  resolveAccessState,
   saveSettings,
 } from './utils.js';
 import BuildingOverview from './components/BuildingOverview.jsx';
@@ -28,6 +31,8 @@ import IssuesFeedModal from './components/IssuesFeedModal.jsx';
 import AnalyticsModal from './components/AnalyticsModal.jsx';
 import QrCodeModal from './components/QrCodeModal.jsx';
 import SettingsBackupModal from './components/SettingsBackupModal.jsx';
+import AccessLinksModal from './components/AccessLinksModal.jsx';
+import ChangeTrackerModal from './components/ChangeTrackerModal.jsx';
 
 function parseHash() {
   const hash = window.location.hash.replace(/^#/, '');
@@ -56,6 +61,8 @@ function resolveBuildingByApt(aptNum) {
 export default function App() {
   const initial = parseHash();
   const [settings, setSettings] = useState(() => loadSettings());
+  const [accessState, setAccessState] = useState(() => resolveAccessState(loadSettings()));
+  const permissions = getPermissions(settings, accessState);
   const [recentApartments, setRecentApartments] = useState(() => loadRecentApartments());
 
   const [buildings, setBuildings] = useState([]);
@@ -63,6 +70,7 @@ export default function App() {
   const [tags, setTags] = useState([]);
   const [storageMode, setStorageMode] = useState('server');
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
+  const [unreadChangesCount, setUnreadChangesCount] = useState(0);
 
   const [activeBuildingId, setActiveBuildingId] = useState(initial.bId);
   const [activeAptNum, setActiveAptNum] = useState(initial.kv);
@@ -81,6 +89,8 @@ export default function App() {
   const [showAnalytics, setShowAnalytics] = useState(false);
   const [showQr, setShowQr] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showAccessLinks, setShowAccessLinks] = useState(false);
+  const [showChangelog, setShowChangelog] = useState(false);
   const [error, setError] = useState(null);
 
   // Sync Dark Mode (#4) & Glove Mode (#3) classes to <html>
@@ -89,6 +99,32 @@ export default function App() {
     root.classList.toggle('dark', Boolean(settings.darkMode));
     root.classList.toggle('glove-mode', Boolean(settings.gloveMode));
   }, [settings.darkMode, settings.gloveMode]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const latestSettings = loadSettings();
+      setSettings(latestSettings);
+      setAccessState(resolveAccessState(latestSettings));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const refreshUnreadChanges = useCallback(async () => {
+    if (!permissions.isOwner) {
+      setUnreadChangesCount(0);
+      return;
+    }
+    try {
+      const data = await fetchChangelog({ limit: 200 });
+      const items = data.items || [];
+      const seenTs = settings.lastSeenChangeTs || '';
+      const unread = seenTs ? items.filter((i) => i.timestamp > seenTs).length : items.length;
+      setUnreadChangesCount(unread);
+    } catch {
+      // ignore if owner key mismatch
+    }
+  }, [permissions.isOwner, settings.lastSeenChangeTs]);
 
   const refreshQueueCount = useCallback(async () => {
     try {
@@ -170,6 +206,10 @@ export default function App() {
   }, [loadOverview]);
 
   useEffect(() => {
+    refreshUnreadChanges();
+  }, [refreshUnreadChanges]);
+
+  useEffect(() => {
     loadBuilding(activeBuildingId);
   }, [activeBuildingId, loadBuilding]);
 
@@ -187,6 +227,7 @@ export default function App() {
   };
 
   const handleUnlockReadOnly = () => {
+    if (permissions.isContractor) return;
     if (settings.pinCode) {
       const entered = window.prompt('Введите PIN-код для включения редактирования:');
       if (entered === null) return;
@@ -232,6 +273,7 @@ export default function App() {
       loadBuilding(activeBuildingId),
       activeAptNum !== null ? loadApartment(activeBuildingId, activeAptNum) : Promise.resolve(),
       refreshQueueCount(),
+      refreshUnreadChanges(),
     ]);
   };
 
@@ -266,7 +308,7 @@ export default function App() {
       return;
     }
     if (cmd.includes('аналитик')) {
-      setShowAnalytics(true);
+      if (!permissions.isContractor) setShowAnalytics(true);
       return;
     }
     if (cmd.includes('поиск')) {
@@ -274,7 +316,7 @@ export default function App() {
       return;
     }
     if (cmd.includes('сводк') || cmd.includes('дефект')) {
-      if (apartmentDetail && cmd.includes('двер')) {
+      if (apartmentDetail && cmd.includes('двер') && permissions.canEditMeta) {
         const next = Array.from(new Set([...(apartmentDetail.flags || []), 'door_defect']));
         await updateApartment(apartmentDetail.building.id, apartmentDetail.apartmentNumber, {
           flags: next,
@@ -285,7 +327,7 @@ export default function App() {
       }
       return;
     }
-    if (apartmentDetail) {
+    if (apartmentDetail && permissions.canEditMeta) {
       let flag = null;
       if (cmd.includes('ключ')) flag = 'no_key';
       else if (cmd.includes('окн')) flag = 'no_window';
@@ -349,6 +391,8 @@ export default function App() {
           activeBuildingId={activeBuildingId}
           storageMode={storageMode}
           settings={settings}
+          permissions={permissions}
+          unreadChangesCount={unreadChangesCount}
           recentApartments={recentApartments}
           offlineQueueCount={offlineQueueCount}
           showBackupReminder={showBackupReminder}
@@ -362,9 +406,19 @@ export default function App() {
           onJumpToApartment={handleJumpToApartment}
           onOpenSearch={() => setShowSearch(true)}
           onOpenIssues={() => setShowIssues(true)}
-          onOpenAnalytics={() => setShowAnalytics(true)}
+          onOpenAnalytics={() => {
+            if (!permissions.isContractor) setShowAnalytics(true);
+          }}
+          onOpenChangelog={() => {
+            if (permissions.isOwner) setShowChangelog(true);
+          }}
+          onOpenAccessLinks={() => {
+            if (permissions.isOwner) setShowAccessLinks(true);
+          }}
           onOpenQr={() => setShowQr({ initialApt: activeAptNum })}
-          onOpenSettings={() => setShowSettings(true)}
+          onOpenSettings={() => {
+            if (permissions.canOpenSettings) setShowSettings(true);
+          }}
           onUnlockReadOnly={handleUnlockReadOnly}
         />
 
@@ -394,6 +448,7 @@ export default function App() {
                 statuses={statuses}
                 tags={effectiveTags}
                 settings={settings}
+                permissions={permissions}
                 onBack={handleBackToGrid}
                 onNavigateApartment={handleOpenApartment}
                 onRefresh={handleRefreshAll}
@@ -410,6 +465,8 @@ export default function App() {
               stats={buildingData?.stats}
               loading={loadingBuilding}
               settings={settings}
+              permissions={permissions}
+              initialFlagFilter={accessState?.contractorFilter?.flag || ''}
               onOpenApartment={handleOpenApartment}
               onOpenBuildingPrintReport={handleOpenBuildingPrintReport}
               onRefresh={handleRefreshAll}
@@ -427,7 +484,7 @@ export default function App() {
           buildingId={apartmentDetail.building.id}
           aptNumber={apartmentDetail.apartmentNumber}
           tags={effectiveTags}
-          readOnly={Boolean(settings.readOnlyMode || settings.userRole === 'viewer')}
+          readOnly={!permissions.canEditMeta}
           onClose={() => setLightboxPhoto(null)}
           onSelectPhoto={(photo) => setLightboxPhoto(photo)}
           onOpenAnnotator={(photo) => setAnnotatorPhoto(photo)}
@@ -498,12 +555,36 @@ export default function App() {
         />
       )}
 
-      {showSettings && (
+      {showSettings && permissions.canOpenSettings && (
         <SettingsBackupModal
           settings={settings}
           onSaveSettings={handleSaveSettings}
           onRefreshAll={handleRefreshAll}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {showAccessLinks && permissions.isOwner && (
+        <AccessLinksModal
+          settings={settings}
+          onSaveSettings={handleSaveSettings}
+          storageMode={storageMode}
+          onClose={() => setShowAccessLinks(false)}
+        />
+      )}
+
+      {showChangelog && permissions.isOwner && (
+        <ChangeTrackerModal
+          lastSeenChangeTs={settings.lastSeenChangeTs}
+          onMarkSeen={(latestTs) => {
+            if (latestTs && latestTs !== settings.lastSeenChangeTs) {
+              handleSaveSettings({ ...settings, lastSeenChangeTs: latestTs });
+            }
+            setUnreadChangesCount(0);
+          }}
+          onNavigateApartment={handleJumpToApartment}
+          onDataUpdated={handleRefreshAll}
+          onClose={() => setShowChangelog(false)}
         />
       )}
     </div>

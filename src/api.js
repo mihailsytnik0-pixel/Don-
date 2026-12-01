@@ -36,9 +36,13 @@ import {
   localEnqueueOfflineOp,
   localGetOfflineQueue,
   localRemoveOfflineOp,
+  localGetChangelog,
+  localClearChangelog,
+  localExportContractorPackage,
+  localImportContractorPackage,
 } from './localStore.js';
 import { blobToDataUrl, dataUrlToBlob, triggerBlobDownload } from './imageTools.js';
-import { getDeviceId, loadSettings } from './utils.js';
+import { getDeviceId, loadSettings, resolveAccessState } from './utils.js';
 
 let modePromise = null;
 let detectedMode = null;
@@ -46,6 +50,30 @@ let detectedMode = null;
 function getBaseUrl() {
   const s = loadSettings();
   return (s.apiBaseUrl || '').trim().replace(/\/+$/, '');
+}
+
+function authHeaders(extra = {}) {
+  const s = loadSettings();
+  const acc = resolveAccessState(s);
+  const role = acc.accessMode === 'contractor' ? 'contractor' : s.userRole || 'admin';
+  const actor = s.inspectorName || (role === 'contractor' ? 'Подрядчик' : 'Владелец');
+  const headers = {
+    'x-actor': encodeURIComponent(actor),
+    'x-role': role,
+    'x-device-id': getDeviceId(),
+    ...extra,
+  };
+  if (acc.accessMode === 'owner' && s.ownerKey) {
+    headers['x-owner-key'] = s.ownerKey;
+  }
+  return headers;
+}
+
+function apiFetch(path, options = {}) {
+  return fetch(apiUrl(path), {
+    ...options,
+    headers: authHeaders(options.headers || {}),
+  });
 }
 
 export function resetApiModeDetection() {
@@ -125,7 +153,7 @@ export async function acquireApartmentLock(buildingId, aptNum, actor) {
   const mode = await detectMode();
   if (mode === 'local') return { lockedByOther: false };
   try {
-    const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/lock`), {
+    const res = await apiFetch(`/api/buildings/${buildingId}/apartments/${aptNum}/lock`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deviceId: getDeviceId(), actor }),
@@ -141,8 +169,8 @@ export async function releaseApartmentLock(buildingId, aptNum) {
   const mode = await detectMode();
   if (mode === 'local') return;
   try {
-    await fetch(
-      apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/lock?deviceId=${encodeURIComponent(getDeviceId())}`),
+    await apiFetch(
+      `/api/buildings/${buildingId}/apartments/${aptNum}/lock?deviceId=${encodeURIComponent(getDeviceId())}`,
       { method: 'DELETE', keepalive: true }
     );
   } catch {
@@ -154,12 +182,15 @@ export async function updateApartment(buildingId, aptNum, patch) {
   const mode = await detectMode();
   if (mode === 'local') return localUpdateApartment(buildingId, aptNum, patch);
   try {
-    const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}`), {
+    const res = await apiFetch(`/api/buildings/${buildingId}/apartments/${aptNum}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
-    if (!res.ok) throw new Error('Не удалось обновить данные квартиры');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Не удалось обновить данные квартиры');
+    }
     return res.json();
   } catch (err) {
     if (!navigator.onLine || err instanceof TypeError) {
@@ -173,7 +204,7 @@ export async function updateApartment(buildingId, aptNum, patch) {
 export async function addApartmentComment(buildingId, aptNum, commentData) {
   const mode = await detectMode();
   if (mode === 'local') return localAddComment(buildingId, aptNum, commentData);
-  const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/comments`), {
+  const res = await apiFetch(`/api/buildings/${buildingId}/apartments/${aptNum}/comments`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(commentData),
@@ -185,7 +216,7 @@ export async function addApartmentComment(buildingId, aptNum, commentData) {
 export async function batchUpdateApartments(buildingId, apartments, patch) {
   const mode = await detectMode();
   if (mode === 'local') return localBatchUpdateApartments(buildingId, apartments, patch);
-  const res = await fetch(apiUrl(`/api/buildings/${buildingId}/batch-update`), {
+  const res = await apiFetch(`/api/buildings/${buildingId}/batch-update`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ apartments, patch }),
@@ -197,7 +228,7 @@ export async function batchUpdateApartments(buildingId, apartments, patch) {
 export async function copyApartmentTemplate(buildingId, fromApt, toApts) {
   const mode = await detectMode();
   if (mode === 'local') return localCopyApartmentTemplate(buildingId, fromApt, toApts);
-  const res = await fetch(apiUrl(`/api/buildings/${buildingId}/copy-template`), {
+  const res = await apiFetch(`/api/buildings/${buildingId}/copy-template`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ fromApt, toApts }),
@@ -221,7 +252,7 @@ export async function uploadApartmentPhotos(buildingId, aptNum, items, defaultTa
     form.append('photos', item.file);
   }
   try {
-    const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos`), {
+    const res = await apiFetch(`/api/buildings/${buildingId}/apartments/${aptNum}/photos`, {
       method: 'POST',
       body: form,
     });
@@ -258,8 +289,8 @@ export async function uploadApartmentPhotos(buildingId, aptNum, items, defaultTa
 export async function updatePhoto(buildingId, aptNum, photoId, patch) {
   const mode = await detectMode();
   if (mode === 'local') return localUpdatePhoto(buildingId, aptNum, photoId, patch);
-  const res = await fetch(
-    apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}`),
+  const res = await apiFetch(
+    `/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}`,
     {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -275,8 +306,8 @@ export async function replacePhotoImage(buildingId, aptNum, photoId, file) {
   if (mode === 'local') return localReplacePhotoFile(buildingId, aptNum, photoId, file);
   const form = new FormData();
   form.append('photo', file);
-  const res = await fetch(
-    apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}/image`),
+  const res = await apiFetch(
+    `/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}/image`,
     { method: 'PUT', body: form }
   );
   if (!res.ok) throw new Error('Не удалось обновить изображение');
@@ -286,8 +317,8 @@ export async function replacePhotoImage(buildingId, aptNum, photoId, file) {
 export async function copyPhotoToApartments(buildingId, aptNum, photoId, targets) {
   const mode = await detectMode();
   if (mode === 'local') return localCopyPhotoToApartments(buildingId, aptNum, photoId, targets);
-  const res = await fetch(
-    apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}/copy`),
+  const res = await apiFetch(
+    `/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}/copy`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -301,8 +332,8 @@ export async function copyPhotoToApartments(buildingId, aptNum, photoId, targets
 export async function reorderPhotos(buildingId, aptNum, orderedIds) {
   const mode = await detectMode();
   if (mode === 'local') return localReorderPhotos(buildingId, aptNum, orderedIds);
-  const res = await fetch(
-    apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/reorder`),
+  const res = await apiFetch(
+    `/api/buildings/${buildingId}/apartments/${aptNum}/photos/reorder`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -316,8 +347,8 @@ export async function reorderPhotos(buildingId, aptNum, orderedIds) {
 export async function batchUpdateCaptions(buildingId, aptNum, updates) {
   const mode = await detectMode();
   if (mode === 'local') return localBatchUpdateCaptions(buildingId, aptNum, updates);
-  const res = await fetch(
-    apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/batch-captions`),
+  const res = await apiFetch(
+    `/api/buildings/${buildingId}/apartments/${aptNum}/photos/batch-captions`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -332,8 +363,8 @@ export async function deletePhoto(buildingId, aptNum, photoId) {
   const soft = Boolean(loadSettings().softDeleteMode);
   const mode = await detectMode();
   if (mode === 'local') return localDeletePhoto(buildingId, aptNum, photoId, soft);
-  const res = await fetch(
-    apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}?soft=${soft}`),
+  const res = await apiFetch(
+    `/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}?soft=${soft}`,
     { method: 'DELETE' }
   );
   if (!res.ok) throw new Error('Не удалось удалить фото');
@@ -343,7 +374,7 @@ export async function deletePhoto(buildingId, aptNum, photoId) {
 export async function fetchTrashItems() {
   const mode = await detectMode();
   if (mode === 'local') return localListTrash();
-  const res = await fetch(apiUrl('/api/trash'));
+  const res = await apiFetch('/api/trash');
   if (!res.ok) throw new Error('Не удалось загрузить корзину');
   const data = await res.json();
   const base = getBaseUrl();
@@ -356,7 +387,7 @@ export async function fetchTrashItems() {
 export async function restoreTrashedPhoto(item) {
   const mode = await detectMode();
   if (mode === 'local') return localRestoreTrashedPhoto(item.id);
-  const res = await fetch(apiUrl('/api/trash/restore'), {
+  const res = await apiFetch('/api/trash/restore', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -372,7 +403,7 @@ export async function restoreTrashedPhoto(item) {
 export async function purgeTrashedPhoto(item) {
   const mode = await detectMode();
   if (mode === 'local') return localPurgeTrashedPhoto(item.id);
-  const res = await fetch(apiUrl('/api/trash'), {
+  const res = await apiFetch('/api/trash', {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -651,7 +682,7 @@ export async function syncOfflineQueue() {
   for (const op of queue) {
     try {
       if (op.type === 'patchApt') {
-        const res = await fetch(apiUrl(`/api/buildings/${op.buildingId}/apartments/${op.aptNum}`), {
+        const res = await apiFetch(`/api/buildings/${op.buildingId}/apartments/${op.aptNum}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(op.patch),
@@ -670,8 +701,8 @@ export async function syncOfflineQueue() {
           const blob = await dataUrlToBlob(x.dataUrl);
           form.append('photos', new File([blob], x.name || 'photo.jpg', { type: x.type || 'image/jpeg' }));
         }
-        const res = await fetch(
-          apiUrl(`/api/buildings/${op.buildingId}/apartments/${op.aptNum}/photos`),
+        const res = await apiFetch(
+          `/api/buildings/${op.buildingId}/apartments/${op.aptNum}/photos`,
           { method: 'POST', body: form }
         );
         if (!res.ok) continue;
@@ -685,3 +716,61 @@ export async function syncOfflineQueue() {
   const rest = await localGetOfflineQueue();
   return { synced, remaining: rest.length };
 }
+
+export async function fetchChangelog(filters = {}) {
+  const mode = await detectMode();
+  if (mode === 'local') return localGetChangelog(filters);
+  const params = new URLSearchParams();
+  if (filters.limit) params.set('limit', String(filters.limit));
+  if (filters.role) params.set('role', filters.role);
+  if (filters.action) params.set('action', filters.action);
+  if (filters.buildingId) params.set('buildingId', String(filters.buildingId));
+  const res = await apiFetch(`/api/changelog?${params.toString()}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Нет доступа к журналу изменений');
+  }
+  return res.json();
+}
+
+export async function clearChangelog() {
+  const mode = await detectMode();
+  if (mode === 'local') return localClearChangelog();
+  const res = await apiFetch('/api/changelog/clear', { method: 'POST' });
+  if (!res.ok) throw new Error('Не удалось очистить журнал');
+  return res.json();
+}
+
+export async function syncOwnerKeyToServer(ownerKey) {
+  const mode = await detectMode();
+  if (mode === 'local') return { ok: true, localOnly: true };
+  const res = await apiFetch('/api/owner-key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ownerKey }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Не удалось обновить ключ владельца на сервере');
+  }
+  return res.json();
+}
+
+export async function verifyServerOwnerKey(key) {
+  const mode = await detectMode();
+  if (mode === 'local') return { valid: true };
+  const res = await fetch(apiUrl(`/api/owner-verify?key=${encodeURIComponent(key)}`));
+  if (!res.ok) return { valid: false };
+  return res.json();
+}
+
+export async function exportContractorPackage() {
+  const blob = await localExportContractorPackage();
+  const stamp = new Date().toISOString().slice(0, 10);
+  triggerBlobDownload(blob, `don_contractor_report_${stamp}.json`);
+}
+
+export async function importContractorPackage(file) {
+  return localImportContractorPackage(file);
+}
+

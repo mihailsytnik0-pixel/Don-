@@ -144,6 +144,9 @@ export const DEFAULT_SETTINGS = {
   companyLogo: '',
   inspectorName: '',
   userRole: 'admin',
+  ownerKey: '',
+  strictOwnerLink: false,
+  lastSeenChangeTs: '',
   autoCompress: true,
   autoWatermark: false,
   darkMode: false,
@@ -173,6 +176,19 @@ const RECENT_KEY = 'don_recent_apts_v1';
 const LOG_KEY = 'don_activity_log_v1';
 const DEVICE_KEY = 'don_device_id_v1';
 const FLAG_HISTORY_KEY = 'don_flag_history_v1';
+const ACCESS_SESSION_KEY = 'don_access_session_v1';
+
+export function generateOwnerKey() {
+  const bytes = new Uint8Array(8);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 export function getDeviceId() {
   try {
@@ -190,11 +206,17 @@ export function getDeviceId() {
 export function loadSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
+    if (!raw) {
+      const fresh = { ...DEFAULT_SETTINGS, ownerKey: generateOwnerKey() };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(fresh));
+      return fresh;
+    }
     const parsed = JSON.parse(raw);
-    return {
+    const ownerKey = parsed.ownerKey || generateOwnerKey();
+    const merged = {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      ownerKey,
       cloudConfig: {
         ...DEFAULT_SETTINGS.cloudConfig,
         ...(parsed.cloudConfig || {}),
@@ -212,8 +234,12 @@ export function loadSettings() {
           ? parsed.checklistItems
           : DEFAULT_CHECKLIST_ITEMS,
     };
+    if (!parsed.ownerKey) {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+    }
+    return merged;
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, ownerKey: generateOwnerKey() };
   }
 }
 
@@ -221,14 +247,96 @@ export function saveSettings(next) {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
 }
 
-export function getPermissions(settings) {
+export function resolveAccessState(settings) {
+  const hash = typeof window !== 'undefined' ? window.location.hash.replace(/^#/, '') : '';
+  const params = new URLSearchParams(hash);
+  const accessParam = params.get('access');
+  const keyParam = params.get('k');
+  const flagParam = params.get('flag') || '';
+  const srvParam = params.get('srv') || '';
+
+  if (srvParam && settings && srvParam !== settings.apiBaseUrl) {
+    saveSettings({ ...settings, apiBaseUrl: srvParam });
+  }
+
+  let savedSession = null;
+  try {
+    const raw = sessionStorage.getItem(ACCESS_SESSION_KEY);
+    if (raw) savedSession = JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+
+  if (accessParam === 'contractor') {
+    const state = {
+      accessMode: 'contractor',
+      contractorFilter: { flag: flagParam },
+    };
+    try {
+      sessionStorage.setItem(ACCESS_SESSION_KEY, JSON.stringify(state));
+    } catch { /* ignore */ }
+    return state;
+  }
+
+  if (accessParam === 'owner') {
+    if (!settings?.ownerKey || keyParam === settings.ownerKey || !settings.strictOwnerLink) {
+      const nextSettings = keyParam && !settings?.ownerKey
+        ? { ...settings, ownerKey: keyParam }
+        : settings;
+      if (keyParam && settings && keyParam !== settings.ownerKey && !settings.strictOwnerLink) {
+        saveSettings({ ...settings, ownerKey: keyParam });
+      }
+      const state = { accessMode: 'owner', contractorFilter: { flag: '' }, ownerKey: nextSettings?.ownerKey };
+      try {
+        sessionStorage.setItem(ACCESS_SESSION_KEY, JSON.stringify(state));
+      } catch { /* ignore */ }
+      return state;
+    }
+    return { accessMode: 'contractor', contractorFilter: { flag: '' } };
+  }
+
+  if (savedSession?.accessMode) {
+    return savedSession;
+  }
+
+  if (settings?.strictOwnerLink) {
+    return { accessMode: 'contractor', contractorFilter: { flag: '' } };
+  }
+
+  return { accessMode: 'owner', contractorFilter: { flag: '' } };
+}
+
+export function getPermissions(settings, accessState = null) {
+  const acc = accessState || resolveAccessState(settings);
+  if (acc.accessMode === 'contractor') {
+    return {
+      role: 'contractor',
+      readOnly: false,
+      isContractor: true,
+      isOwner: false,
+      canTrackChanges: false,
+      canManageLinks: false,
+      canOpenSettings: false,
+      canEditMeta: false,
+      canUploadAny: false,
+      canUploadAfter: true,
+      canComment: true,
+      canDelete: false,
+      canWipe: false,
+    };
+  }
   const role = settings?.userRole || 'admin';
   const readOnly = Boolean(settings?.readOnlyMode) || role === 'viewer';
   const isContractor = !readOnly && role === 'contractor';
+  const isOwner = !readOnly && role === 'admin';
   return {
     role,
     readOnly,
     isContractor,
+    isOwner,
+    canTrackChanges: isOwner,
+    canManageLinks: isOwner,
+    canOpenSettings: !isContractor,
     canEditMeta: !readOnly && !isContractor,
     canUploadAny: !readOnly && !isContractor,
     canUploadAfter: !readOnly,
