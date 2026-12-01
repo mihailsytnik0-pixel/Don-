@@ -1,13 +1,26 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Building2, Download, FolderOpen, Image as ImageIcon } from 'lucide-react';
-import { getAllZipUrl } from '../api.js';
+import { downloadAllZip } from '../api.js';
 import { pluralizePhotos } from '../utils.js';
 
 export default function BuildingOverview({
   buildings,
   activeBuildingId,
+  storageMode,
   onSelectBuilding,
 }) {
+  const [downloadingAll, setDownloadingAll] = useState(false);
+
+  const handleDownloadAll = async () => {
+    setDownloadingAll(true);
+    try {
+      await downloadAllZip(true);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setDownloadingAll(false);
+    }
+  };
   const totalPhotosAll = buildings.reduce((acc, b) => acc + (b.stats?.totalPhotos || 0), 0);
   const totalWithPhotosAll = buildings.reduce(
     (acc, b) => acc + (b.stats?.apartmentsWithPhotos || 0),
@@ -33,19 +46,26 @@ export default function BuildingOverview({
               <p className="text-xs text-slate-500 sm:text-sm">
                 Всего: {totalApartmentsAll} папок · С фото: {totalWithPhotosAll} ·{' '}
                 {pluralizePhotos(totalPhotosAll)}
+                {storageMode === 'local' && (
+                  <span className="ml-2 inline-block rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">
+                    Сохранение в браузере
+                  </span>
+                )}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={getAllZipUrl(true)}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-xs transition hover:bg-slate-50"
+            <button
+              type="button"
+              disabled={downloadingAll}
+              onClick={handleDownloadAll}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
               title="Скачать ZIP-архив всех корпусов (папки, в которых есть фото)"
             >
               <Download className="h-4 w-4 text-blue-600" />
-              Выгрузить все корпуса (ZIP)
-            </a>
+              {downloadingAll ? 'Подготовка ZIP...' : 'Выгрузить все корпуса (ZIP)'}
+            </button>
           </div>
         </div>
 

@@ -33,6 +33,7 @@ export default function App() {
   const [buildings, setBuildings] = useState([]);
   const [statuses, setStatuses] = useState([]);
   const [tags, setTags] = useState([]);
+  const [storageMode, setStorageMode] = useState('server');
 
   const [activeBuildingId, setActiveBuildingId] = useState(initial.bId);
   const [activeAptNum, setActiveAptNum] = useState(initial.kv);
@@ -53,6 +54,7 @@ export default function App() {
       setBuildings(data.buildings || []);
       setStatuses(data.statuses || []);
       setTags(data.tags || []);
+      if (data.storageMode) setStorageMode(data.storageMode);
     } catch (err) {
       setError(err.message);
     }
@@ -162,6 +164,7 @@ export default function App() {
         <BuildingOverview
           buildings={buildings}
           activeBuildingId={activeBuildingId}
+          storageMode={storageMode}
           onSelectBuilding={handleSelectBuilding}
         />
 
