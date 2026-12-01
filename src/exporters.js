@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs/dist/exceljs.min.js';
+import JSZip from 'jszip';
 import {
   Document,
   Packer,
@@ -13,7 +14,7 @@ import {
   BorderStyle,
 } from 'docx';
 import { imageToJpegBytes } from './imageTools.js';
-import { SPECIAL_FLAGS, STATUS_CONFIG } from './utils.js';
+import { SPECIAL_FLAGS, STATUS_CONFIG, loadSettings } from './utils.js';
 
 export function triggerBlobDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -32,6 +33,25 @@ function getFlagLabels(flags = []) {
     .join(', ');
 }
 
+function buildAptExtraDetails(apt) {
+  const parts = [];
+  if (apt.doorDefectDetails?.length) parts.push(`Дверь: ${apt.doorDefectDetails.join(', ')}`);
+  if (apt.windowDetails?.length) parts.push(`Окна: ${apt.windowDetails.join(', ')}`);
+  if (apt.windowSashes) parts.push(`Створок: ${apt.windowSashes}`);
+  if (apt.storageInfo?.material || apt.storageInfo?.owner) {
+    parts.push(
+      `Склад: ${[apt.storageInfo.material, apt.storageInfo.owner, apt.storageInfo.deadline]
+        .filter(Boolean)
+        .join(' / ')}`
+    );
+  }
+  if (apt.keyInfo?.holder) {
+    parts.push(`Ключ у: ${apt.keyInfo.holder}${apt.keyInfo.issuedAt ? ` (${apt.keyInfo.issuedAt})` : ''}`);
+  }
+  if (apt.sealed) parts.push(`Опечатана${apt.sealedAt ? ` (${apt.sealedAt})` : ''}`);
+  return parts.join('; ');
+}
+
 export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотчёт', apartments }) {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Фотоотчётность';
@@ -39,15 +59,16 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
   const ws = wb.addWorksheet(sheetName.slice(0, 31));
 
   ws.columns = [
-    { header: 'Корпус', key: 'building', width: 14 },
-    { header: 'Квартира', key: 'apt', width: 11 },
-    { header: 'Статус', key: 'status', width: 16 },
-    { header: 'Особые отметки', key: 'flags', width: 26 },
-    { header: 'Проверяющий', key: 'inspector', width: 18 },
-    { header: 'Зона', key: 'room', width: 14 },
-    { header: 'Категория', key: 'tag', width: 18 },
-    { header: 'Подпись', key: 'caption', width: 34 },
-    { header: 'Дата', key: 'date', width: 18 },
+    { header: 'Корпус', key: 'building', width: 12 },
+    { header: 'Квартира', key: 'apt', width: 10 },
+    { header: 'Статус', key: 'status', width: 15 },
+    { header: 'Особые отметки', key: 'flags', width: 24 },
+    { header: 'Детали (Дверь/Окно/Склад/Ключ)', key: 'details', width: 30 },
+    { header: 'Проверяющий', key: 'inspector', width: 16 },
+    { header: 'Зона', key: 'room', width: 13 },
+    { header: 'Категория', key: 'tag', width: 16 },
+    { header: 'Подпись', key: 'caption', width: 30 },
+    { header: 'Дата / EXIF / SHA-256', key: 'date', width: 26 },
     { header: 'Фото', key: 'photo', width: 28 },
   ];
 
@@ -58,6 +79,7 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
   for (const apt of apartments) {
     const statusLabel = STATUS_CONFIG[apt.status]?.label || apt.status || 'Не начато';
     const flagsStr = getFlagLabels(apt.flags || []);
+    const detailsStr = buildAptExtraDetails(apt);
     const bName = apt.buildingName || apt.building?.name || `Корпус ${apt.buildingId}`;
 
     if (!apt.photos || apt.photos.length === 0) {
@@ -67,33 +89,37 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
         apt: apt.apartmentNumber,
         status: statusLabel,
         flags: flagsStr || '—',
+        details: detailsStr || '—',
         inspector: apt.inspector || '—',
         room: '—',
         tag: '—',
         caption: apt.note || 'Без фото',
         date: apt.inspectedAt || '—',
       };
-      row.height = 22;
+      row.height = 24;
       rowIdx++;
       continue;
     }
 
     for (const photo of apt.photos) {
       const row = ws.getRow(rowIdx);
+      const exifStr = photo.exif?.dateTime ? `\nEXIF: ${photo.exif.dateTime}` : '';
+      const shaStr = photo.sha256 ? `\nSHA256: ${photo.sha256.slice(0, 12)}…` : '';
       row.values = {
         building: bName,
         apt: apt.apartmentNumber,
         status: statusLabel,
         flags: flagsStr || '—',
+        details: detailsStr || '—',
         inspector: apt.inspector || '—',
         room: photo.room || 'Общее',
         tag: photo.tag || 'Общий вид',
         caption: photo.caption || '—',
-        date: new Date(photo.createdAt).toLocaleString('ru-RU'),
+        date: `${new Date(photo.createdAt).toLocaleString('ru-RU')}${exifStr}${shaStr}`,
       };
       row.alignment = { vertical: 'middle', wrapText: true };
 
-      const src = photo.blob || photo.url;
+      const src = (photo.mediaType || 'image') === 'image' ? photo.blob || photo.url : null;
       if (src) {
         try {
           const { bytes, width, height } = await imageToJpegBytes(src, 420);
@@ -105,12 +131,14 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
           const targetH = Math.min(130, Math.max(75, Math.round((height / width) * targetW)));
           row.height = Math.round(targetH * 0.78) + 8;
           ws.addImage(imageId, {
-            tl: { col: 9, row: rowIdx - 1 },
+            tl: { col: 10, row: rowIdx - 1 },
             ext: { width: targetW, height: targetH },
           });
         } catch {
-          row.height = 24;
+          row.height = 26;
         }
+      } else {
+        row.height = 26;
       }
       rowIdx++;
     }
@@ -124,16 +152,102 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
   return blob;
 }
 
-export async function exportToWordDocx({ filename, title, projectTitle, apartments }) {
-  const children = [
+export async function exportSecurityRegisterXlsx(apartments, filename = 'Ведомость_СБ_и_ключницы.xlsx') {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('СБ и Ключница');
+  ws.columns = [
+    { header: 'Корпус', key: 'building', width: 12 },
+    { header: 'Кв. №', key: 'apt', width: 10 },
+    { header: 'Нет ключа', key: 'noKey', width: 12 },
+    { header: 'Ключ у кого / выдан', key: 'keyHolder', width: 28 },
+    { header: 'Чужой склад', key: 'foreignStorage', width: 13 },
+    { header: 'Материал / подрядчик / срок', key: 'storageDetails', width: 34 },
+    { header: 'Опечатана', key: 'sealed', width: 14 },
+    { header: 'Примечание', key: 'note', width: 28 },
+  ];
+  ws.getRow(1).font = { bold: true };
+  ws.getRow(1).height = 24;
+
+  const filtered = apartments.filter(
+    (a) =>
+      a.flags?.includes('no_key') ||
+      a.flags?.includes('foreign_storage') ||
+      a.keyInfo?.holder ||
+      a.sealed
+  );
+
+  filtered.forEach((a, idx) => {
+    const row = ws.getRow(idx + 2);
+    row.values = {
+      building: a.buildingName || `Корпус ${a.buildingId}`,
+      apt: a.apartmentNumber,
+      noKey: a.flags?.includes('no_key') ? 'ДА' : '—',
+      keyHolder: [a.keyInfo?.holder, a.keyInfo?.issuedAt, a.keyInfo?.note].filter(Boolean).join(' · ') || '—',
+      foreignStorage: a.flags?.includes('foreign_storage') ? 'ДА' : '—',
+      storageDetails:
+        [a.storageInfo?.material, a.storageInfo?.owner, a.storageInfo?.deadline]
+          .filter(Boolean)
+          .join(' / ') || '—',
+      sealed: a.sealed ? `Да (${a.sealedAt || ''})` : 'Нет',
+      note: a.note || '',
+    };
+    row.alignment = { vertical: 'middle', wrapText: true };
+    row.height = 24;
+  });
+
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  triggerBlobDownload(blob, filename);
+  return blob;
+}
+
+async function buildWordDocBlob({ title, projectTitle, apartments, settingsOverride }) {
+  const settings = settingsOverride || loadSettings();
+  const children = [];
+
+  if (settings.companyLogo) {
+    try {
+      const { bytes, width, height } = await imageToJpegBytes(settings.companyLogo, 300);
+      const w = 120;
+      const h = Math.round((height / width) * w);
+      children.push(
+        new Paragraph({
+          children: [new ImageRun({ data: bytes, transformation: { width: w, height: h }, type: 'jpg' })],
+          spacing: { after: 100 },
+        })
+      );
+    } catch {
+      // ignore invalid logo
+    }
+  }
+
+  if (settings.companyName || settings.contractNumber) {
+    children.push(
+      new Paragraph({
+        children: [
+          new TextRun({
+            text: [settings.companyName, settings.contractNumber ? `Договор: ${settings.contractNumber}` : '']
+              .filter(Boolean)
+              .join(' · '),
+            bold: true,
+            size: 20,
+            color: '334155',
+          }),
+        ],
+        spacing: { after: 80 },
+      })
+    );
+  }
+
+  children.push(
     new Paragraph({
-      text: projectTitle || 'Фотоотчётность по квартирам',
+      text: projectTitle || settings.projectTitle || 'Фотоотчётность по квартирам',
       heading: HeadingLevel.HEADING_1,
     }),
     new Paragraph({
-      children: [
-        new TextRun({ text: title, bold: true, size: 26 }),
-      ],
+      children: [new TextRun({ text: title, bold: true, size: 26 })],
       spacing: { after: 120 },
     }),
     new Paragraph({
@@ -145,13 +259,14 @@ export async function exportToWordDocx({ filename, title, projectTitle, apartmen
         }),
       ],
       spacing: { after: 280 },
-    }),
-  ];
+    })
+  );
 
   for (const apt of apartments) {
     const bName = apt.buildingName || apt.building?.name || `Корпус ${apt.buildingId}`;
     const statusLabel = STATUS_CONFIG[apt.status]?.label || apt.status || 'Не начато';
     const flagsStr = getFlagLabels(apt.flags || []);
+    const extraDetails = buildAptExtraDetails(apt);
 
     children.push(
       new Paragraph({
@@ -169,11 +284,41 @@ export async function exportToWordDocx({ filename, title, projectTitle, apartmen
     children.push(
       new Paragraph({
         children: [new TextRun({ text: infoParts.join(' · '), size: 20 })],
-        spacing: { after: 80 },
+        spacing: { after: 60 },
       })
     );
 
-    if (apt.note) {
+    if (extraDetails) {
+      children.push(
+        new Paragraph({
+          children: [
+            new TextRun({ text: 'Детали осмотра: ', bold: true, size: 18 }),
+            new TextRun({ text: extraDetails, size: 18 }),
+          ],
+          spacing: { after: 60 },
+        })
+      );
+    }
+
+    if (apt.meters && Object.values(apt.meters).some(Boolean)) {
+      const mParts = [
+        apt.meters.coldWater ? `ХВС: ${apt.meters.coldWater}` : '',
+        apt.meters.hotWater ? `ГВС: ${apt.meters.hotWater}` : '',
+        apt.meters.electricity ? `Электро: ${apt.meters.electricity}` : '',
+        apt.meters.heat ? `Тепло: ${apt.meters.heat}` : '',
+      ].filter(Boolean);
+      children.push(
+        new Paragraph({
+          children: [
+            new TextRun({ text: 'Счётчики: ', bold: true, size: 18 }),
+            new TextRun({ text: mParts.join(' · '), size: 18 }),
+          ],
+          spacing: { after: 60 },
+        })
+      );
+    }
+
+    if (!settings.customerDemoMode && apt.note) {
       children.push(
         new Paragraph({
           children: [
@@ -185,10 +330,11 @@ export async function exportToWordDocx({ filename, title, projectTitle, apartmen
       );
     }
 
-    if (apt.photos && apt.photos.length > 0) {
+    const imagePhotos = (apt.photos || []).filter((p) => (p.mediaType || 'image') === 'image');
+    if (imagePhotos.length > 0) {
       const rows = [];
-      for (let i = 0; i < apt.photos.length; i++) {
-        const photo = apt.photos[i];
+      for (let i = 0; i < imagePhotos.length; i++) {
+        const photo = imagePhotos[i];
         let imgParagraph = new Paragraph({ text: '(нет изображения)' });
         const src = photo.blob || photo.url;
         if (src) {
@@ -206,53 +352,57 @@ export async function exportToWordDocx({ filename, title, projectTitle, apartmen
               ],
             });
           } catch {
-            // fallback text
+            // fallback
           }
         }
 
-        const metaCell = new TableCell({
-          width: { size: 50, type: WidthType.PERCENTAGE },
-          children: [
-            new Paragraph({
-              children: [
-                new TextRun({
-                  text: `#${i + 1} · ${photo.room || 'Общее'} · ${photo.tag || 'Общий вид'}`,
-                  bold: true,
-                  size: 18,
-                  color: '1D4ED8',
-                }),
-              ],
-              spacing: { after: 60 },
-            }),
-            new Paragraph({
-              children: [
-                new TextRun({
-                  text: photo.caption || 'Без подписи',
-                  size: 20,
-                }),
-              ],
-              spacing: { after: 60 },
-            }),
-            new Paragraph({
-              children: [
-                new TextRun({
-                  text: new Date(photo.createdAt).toLocaleString('ru-RU'),
-                  size: 16,
-                  color: '64748B',
-                }),
-              ],
-            }),
-          ],
-        });
+        const metaChildren = [
+          new Paragraph({
+            children: [
+              new TextRun({
+                text: `#${i + 1} · ${photo.room || 'Общее'} · ${photo.tag || 'Общий вид'}`,
+                bold: true,
+                size: 18,
+                color: '1D4ED8',
+              }),
+            ],
+            spacing: { after: 60 },
+          }),
+          new Paragraph({
+            children: [new TextRun({ text: photo.caption || 'Без подписи', size: 20 })],
+            spacing: { after: 60 },
+          }),
+          new Paragraph({
+            children: [
+              new TextRun({
+                text: new Date(photo.createdAt).toLocaleString('ru-RU'),
+                size: 16,
+                color: '64748B',
+              }),
+            ],
+          }),
+        ];
 
-        const imgCell = new TableCell({
-          width: { size: 50, type: WidthType.PERCENTAGE },
-          children: [imgParagraph],
-        });
+        if (photo.sha256) {
+          metaChildren.push(
+            new Paragraph({
+              children: [
+                new TextRun({
+                  text: `SHA-256: ${photo.sha256.slice(0, 20)}…`,
+                  size: 14,
+                  color: '94A3B8',
+                }),
+              ],
+            })
+          );
+        }
 
         rows.push(
           new TableRow({
-            children: [imgCell, metaCell],
+            children: [
+              new TableCell({ width: { size: 50, type: WidthType.PERCENTAGE }, children: [imgParagraph] }),
+              new TableCell({ width: { size: 50, type: WidthType.PERCENTAGE }, children: metaChildren }),
+            ],
           })
         );
       }
@@ -272,13 +422,31 @@ export async function exportToWordDocx({ filename, title, projectTitle, apartmen
         })
       );
     }
+
+    if (apt.signatures?.inspectorSig || apt.signatures?.receiverSig) {
+      const sigRuns1 = [new TextRun({ text: 'Подпись проверяющего: ', size: 18 })];
+      if (apt.signatures.inspectorSig) {
+        try {
+          const { bytes } = await imageToJpegBytes(apt.signatures.inspectorSig, 260);
+          sigRuns1.push(new ImageRun({ data: bytes, transformation: { width: 110, height: 42 }, type: 'jpg' }));
+        } catch { /* ignore */ }
+      }
+      const sigRuns2 = [new TextRun({ text: 'Принимающий / Подрядчик: ', size: 18 })];
+      if (apt.signatures.receiverSig) {
+        try {
+          const { bytes } = await imageToJpegBytes(apt.signatures.receiverSig, 260);
+          sigRuns2.push(new ImageRun({ data: bytes, transformation: { width: 110, height: 42 }, type: 'jpg' }));
+        } catch { /* ignore */ }
+      }
+      children.push(
+        new Paragraph({ children: sigRuns1, spacing: { before: 120, after: 60 } }),
+        new Paragraph({ children: sigRuns2, spacing: { after: 120 } })
+      );
+    }
   }
 
   children.push(
-    new Paragraph({
-      text: '',
-      spacing: { before: 360 },
-    }),
+    new Paragraph({ text: '', spacing: { before: 280 } }),
     new Paragraph({
       children: [
         new TextRun({ text: 'Подпись проверяющего: ________________________    Дата: ____________', size: 20 }),
@@ -292,29 +460,29 @@ export async function exportToWordDocx({ filename, title, projectTitle, apartmen
     })
   );
 
-  const doc = new Document({
-    sections: [{ children }],
-  });
+  const doc = new Document({ sections: [{ children }] });
+  return Packer.toBlob(doc);
+}
 
-  const blob = await Packer.toBlob(doc);
+export async function exportToWordDocx({ filename, title, projectTitle, apartments }) {
+  const blob = await buildWordDocBlob({ title, projectTitle, apartments });
   triggerBlobDownload(blob, filename);
   return blob;
 }
 
-export async function shareBlobOrFallback({ blob, filename, title, text }) {
-  const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try {
-      await navigator.share({
-        files: [file],
-        title: title || filename,
-        text: text || '',
-      });
-      return true;
-    } catch (err) {
-      if (err?.name === 'AbortError') return false;
-    }
+export async function exportBatchWordActsZip({ filename = 'Пакет_актов_DOCX.zip', projectTitle, apartments }) {
+  const zip = new JSZip();
+  for (const apt of apartments) {
+    const bName = apt.buildingName || apt.building?.name || `Корпус ${apt.buildingId}`;
+    const bId = apt.buildingId || apt.building?.id || 1;
+    const blob = await buildWordDocBlob({
+      title: `Акт осмотра — ${bName}, Квартира №${apt.apartmentNumber}`,
+      projectTitle,
+      apartments: [apt],
+    });
+    zip.file(`Акт_К${bId}_Кв${String(apt.apartmentNumber).padStart(3, '0')}.docx`, blob);
   }
-  triggerBlobDownload(blob, filename);
-  return false;
+  const zipBlob = await zip.generateAsync({ type: 'blob' });
+  triggerBlobDownload(zipBlob, filename);
+  return zipBlob;
 }

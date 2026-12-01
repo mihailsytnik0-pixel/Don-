@@ -1,8 +1,71 @@
 @import "tailwindcss";
 
+/* Dark theme overrides for basement/unlit inspections */
+html.dark body {
+  background-color: #0b1120;
+  color: #e2e8f0;
+}
+
+html.dark .bg-white,
+html.dark .bg-white\/90,
+html.dark .bg-white\/95 {
+  background-color: #111827 !important;
+  color: #e2e8f0;
+}
+
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-50\/50 {
+  background-color: #0f172a !important;
+}
+
+html.dark .bg-slate-100 {
+  background-color: #1e293b !important;
+}
+
+html.dark .border-slate-200,
+html.dark .border-slate-100,
+html.dark .border-slate-300 {
+  border-color: #334155 !important;
+}
+
+html.dark .text-slate-900,
+html.dark .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+
+html.dark .text-slate-700,
+html.dark .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+html.dark input,
+html.dark select,
+html.dark textarea {
+  background-color: #1e293b !important;
+  color: #f1f5f9 !important;
+  border-color: #334155 !important;
+}
+
+/* Glove / One-hand larger touch targets */
+html.glove-mode button,
+html.glove-mode select,
+html.glove-mode input[type="text"],
+html.glove-mode input[type="number"],
+html.glove-mode input[type="date"] {
+  min-height: 44px;
+}
+
 @media print {
+  html.dark body,
   body {
     background: #ffffff !important;
+    color: #0f172a !important;
   }
   .no-print {
     display: none !important;
@@ -16,5 +79,7 @@
     padding: 0 !important;
     margin: 0 !important;
     width: 100% !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
   }
 }

@@ -3,15 +3,23 @@ import {
   localFetchBuildingApartments,
   localFetchApartmentDetail,
   localUpdateApartment,
+  localAddComment,
   localBatchUpdateApartments,
   localUploadPhotos,
   localUpdatePhoto,
   localReplacePhotoFile,
+  localCopyPhotoToApartments,
+  localCopyApartmentTemplate,
   localReorderPhotos,
   localBatchUpdateCaptions,
   localDeletePhoto,
+  localListTrash,
+  localRestoreTrashedPhoto,
+  localPurgeTrashedPhoto,
   localSearchAll,
   localGetIssuesFeed,
+  localGetAnalyticsData,
+  localGetFlatExportFeed,
   localFetchBuildingReportData,
   localDownloadSinglePhoto,
   localBuildApartmentZipBlob,
@@ -21,10 +29,16 @@ import {
   localBuildAllZipBlob,
   localDownloadAllZip,
   localExportBackupJson,
+  localExportBackupPayload,
   localImportBackupJson,
+  localMergeBackupJson,
   localClearAllPhotos,
+  localEnqueueOfflineOp,
+  localGetOfflineQueue,
+  localRemoveOfflineOp,
 } from './localStore.js';
-import { loadSettings } from './utils.js';
+import { blobToDataUrl, dataUrlToBlob, triggerBlobDownload } from './imageTools.js';
+import { getDeviceId, loadSettings } from './utils.js';
 
 let modePromise = null;
 let detectedMode = null;
@@ -107,15 +121,64 @@ export async function fetchApartmentDetail(buildingId, aptNum) {
   return data;
 }
 
+export async function acquireApartmentLock(buildingId, aptNum, actor) {
+  const mode = await detectMode();
+  if (mode === 'local') return { lockedByOther: false };
+  try {
+    const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/lock`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: getDeviceId(), actor }),
+    });
+    if (res.ok) return res.json();
+  } catch {
+    // ignore lock errors offline
+  }
+  return { lockedByOther: false };
+}
+
+export async function releaseApartmentLock(buildingId, aptNum) {
+  const mode = await detectMode();
+  if (mode === 'local') return;
+  try {
+    await fetch(
+      apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/lock?deviceId=${encodeURIComponent(getDeviceId())}`),
+      { method: 'DELETE', keepalive: true }
+    );
+  } catch {
+    // ignore
+  }
+}
+
 export async function updateApartment(buildingId, aptNum, patch) {
   const mode = await detectMode();
   if (mode === 'local') return localUpdateApartment(buildingId, aptNum, patch);
-  const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}`), {
-    method: 'PATCH',
+  try {
+    const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}`), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) throw new Error('Не удалось обновить данные квартиры');
+    return res.json();
+  } catch (err) {
+    if (!navigator.onLine || err instanceof TypeError) {
+      await localEnqueueOfflineOp({ type: 'patchApt', buildingId, aptNum, patch });
+      return { queuedOffline: true };
+    }
+    throw err;
+  }
+}
+
+export async function addApartmentComment(buildingId, aptNum, commentData) {
+  const mode = await detectMode();
+  if (mode === 'local') return localAddComment(buildingId, aptNum, commentData);
+  const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/comments`), {
+    method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
+    body: JSON.stringify(commentData),
   });
-  if (!res.ok) throw new Error('Не удалось обновить данные квартиры');
+  if (!res.ok) throw new Error('Не удалось добавить комментарий');
   return res.json();
 }
 
@@ -131,6 +194,18 @@ export async function batchUpdateApartments(buildingId, apartments, patch) {
   return res.json();
 }
 
+export async function copyApartmentTemplate(buildingId, fromApt, toApts) {
+  const mode = await detectMode();
+  if (mode === 'local') return localCopyApartmentTemplate(buildingId, fromApt, toApts);
+  const res = await fetch(apiUrl(`/api/buildings/${buildingId}/copy-template`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fromApt, toApts }),
+  });
+  if (!res.ok) throw new Error('Не удалось скопировать шаблон квартиры');
+  return res.json();
+}
+
 export async function uploadApartmentPhotos(buildingId, aptNum, items, defaultTag, meta = {}) {
   const mode = await detectMode();
   if (mode === 'local') return localUploadPhotos(buildingId, aptNum, items, defaultTag, meta);
@@ -139,28 +214,58 @@ export async function uploadApartmentPhotos(buildingId, aptNum, items, defaultTa
   form.append('room', meta.room || 'Общее');
   form.append('role', meta.role || 'normal');
   if (meta.pairId) form.append('pairId', meta.pairId);
-  const captions = items.map((item) => item.caption || '');
-  form.append('captions', JSON.stringify(captions));
+  form.append('captions', JSON.stringify(items.map((item) => item.caption || '')));
+  form.append('exifList', JSON.stringify(items.map((item) => item.exif || null)));
+  form.append('qualityList', JSON.stringify(items.map((item) => item.qualityFlags || [])));
   for (const item of items) {
     form.append('photos', item.file);
   }
-  const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos`), {
-    method: 'POST',
-    body: form,
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Ошибка загрузки фотографий');
-  return data;
+  try {
+    const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos`), {
+      method: 'POST',
+      body: form,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Ошибка загрузки фотографий');
+    return data;
+  } catch (err) {
+    if (!navigator.onLine || err instanceof TypeError) {
+      const serialized = [];
+      for (const item of items) {
+        serialized.push({
+          name: item.file.name,
+          type: item.file.type,
+          caption: item.caption || '',
+          exif: item.exif || null,
+          qualityFlags: item.qualityFlags || [],
+          dataUrl: await blobToDataUrl(item.file),
+        });
+      }
+      await localEnqueueOfflineOp({
+        type: 'uploadPhotos',
+        buildingId,
+        aptNum,
+        items: serialized,
+        defaultTag,
+        meta,
+      });
+      return { queuedOffline: true, addedCount: 0 };
+    }
+    throw err;
+  }
 }
 
 export async function updatePhoto(buildingId, aptNum, photoId, patch) {
   const mode = await detectMode();
   if (mode === 'local') return localUpdatePhoto(buildingId, aptNum, photoId, patch);
-  const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}`), {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
-  });
+  const res = await fetch(
+    apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}`),
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }
+  );
   if (!res.ok) throw new Error('Не удалось сохранить подпись');
   return res.json();
 }
@@ -175,6 +280,21 @@ export async function replacePhotoImage(buildingId, aptNum, photoId, file) {
     { method: 'PUT', body: form }
   );
   if (!res.ok) throw new Error('Не удалось обновить изображение');
+  return res.json();
+}
+
+export async function copyPhotoToApartments(buildingId, aptNum, photoId, targets) {
+  const mode = await detectMode();
+  if (mode === 'local') return localCopyPhotoToApartments(buildingId, aptNum, photoId, targets);
+  const res = await fetch(
+    apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}/copy`),
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targets }),
+    }
+  );
+  if (!res.ok) throw new Error('Не удалось скопировать фото в другие квартиры');
   return res.json();
 }
 
@@ -209,21 +329,78 @@ export async function batchUpdateCaptions(buildingId, aptNum, updates) {
 }
 
 export async function deletePhoto(buildingId, aptNum, photoId) {
+  const soft = Boolean(loadSettings().softDeleteMode);
   const mode = await detectMode();
-  if (mode === 'local') return localDeletePhoto(buildingId, aptNum, photoId);
-  const res = await fetch(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}`), {
-    method: 'DELETE',
-  });
+  if (mode === 'local') return localDeletePhoto(buildingId, aptNum, photoId, soft);
+  const res = await fetch(
+    apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}?soft=${soft}`),
+    { method: 'DELETE' }
+  );
   if (!res.ok) throw new Error('Не удалось удалить фото');
   return res.json();
 }
 
-export async function searchAll(query) {
+export async function fetchTrashItems() {
   const mode = await detectMode();
-  if (mode === 'local') return localSearchAll(query);
-  const res = await fetch(apiUrl(`/api/search?q=${encodeURIComponent(query)}`));
-  if (!res.ok) throw new Error('Ошибка поиска');
+  if (mode === 'local') return localListTrash();
+  const res = await fetch(apiUrl('/api/trash'));
+  if (!res.ok) throw new Error('Не удалось загрузить корзину');
+  const data = await res.json();
+  const base = getBaseUrl();
+  return (data.items || []).map((t) => ({
+    ...t,
+    url: base && !t.url?.startsWith('http') ? `${base}${t.url}` : t.url,
+  }));
+}
+
+export async function restoreTrashedPhoto(item) {
+  const mode = await detectMode();
+  if (mode === 'local') return localRestoreTrashedPhoto(item.id);
+  const res = await fetch(apiUrl('/api/trash/restore'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      buildingId: item.buildingId,
+      apartmentNumber: item.apartmentNumber,
+      photoId: item.id,
+    }),
+  });
+  if (!res.ok) throw new Error('Не удалось восстановить фото');
   return res.json();
+}
+
+export async function purgeTrashedPhoto(item) {
+  const mode = await detectMode();
+  if (mode === 'local') return localPurgeTrashedPhoto(item.id);
+  const res = await fetch(apiUrl('/api/trash'), {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      buildingId: item.buildingId,
+      apartmentNumber: item.apartmentNumber,
+      photoId: item.id,
+    }),
+  });
+  if (!res.ok) throw new Error('Не удалось удалить навсегда');
+  return res.json();
+}
+
+export async function searchAll(query, dateRange = 'all') {
+  const mode = await detectMode();
+  if (mode === 'local') return localSearchAll(query, dateRange);
+  const res = await fetch(
+    apiUrl(`/api/search?q=${encodeURIComponent(query)}&dateRange=${encodeURIComponent(dateRange)}`)
+  );
+  if (!res.ok) throw new Error('Ошибка поиска');
+  const data = await res.json();
+  const base = getBaseUrl();
+  if (base && Array.isArray(data.photos)) {
+    data.photos = data.photos.map((p) => ({
+      ...p,
+      url: p.url?.startsWith('http') ? p.url : `${base}${p.url}`,
+    }));
+  }
+  return data;
 }
 
 export async function fetchIssuesFeed() {
@@ -231,7 +408,88 @@ export async function fetchIssuesFeed() {
   if (mode === 'local') return localGetIssuesFeed();
   const res = await fetch(apiUrl('/api/issues'));
   if (!res.ok) throw new Error('Ошибка загрузки ленты замечаний');
+  const data = await res.json();
+  const base = getBaseUrl();
+  if (base && Array.isArray(data.defectPhotos)) {
+    data.defectPhotos = data.defectPhotos.map((p) => ({
+      ...p,
+      url: p.url?.startsWith('http') ? p.url : `${base}${p.url}`,
+    }));
+  }
+  return data;
+}
+
+export async function fetchAnalyticsData(perFloor = 8) {
+  const mode = await detectMode();
+  if (mode === 'local') return localGetAnalyticsData(perFloor);
+  const res = await fetch(apiUrl(`/api/analytics?perFloor=${perFloor}`));
+  if (!res.ok) throw new Error('Не удалось загрузить аналитику');
   return res.json();
+}
+
+export async function downloadFeedFile(format = 'csv') {
+  const mode = await detectMode();
+  if (mode === 'server') {
+    triggerUrlDownload(apiUrl(`/api/export-feed?format=${format}`));
+    return;
+  }
+  const rows = await localGetFlatExportFeed();
+  if (format === 'json') {
+    const blob = new Blob([JSON.stringify({ generatedAt: new Date().toISOString(), rows }, null, 2)], {
+      type: 'application/json',
+    });
+    triggerBlobDownload(blob, 'don_feed.json');
+    return;
+  }
+  const esc = (v) => {
+    const s = String(v ?? '');
+    return /[;"\n\r,]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const headers = [
+    'Корпус',
+    'Квартира',
+    'Статус',
+    'Особые отметки',
+    'Детали двери',
+    'Детали окна',
+    'Чужой склад (материал)',
+    'Чужой склад (чей)',
+    'Срок освобождения',
+    'Ключ у кого',
+    'Опечатана',
+    'Проверяющий',
+    'Дата осмотра',
+    'Фото шт',
+    'Примечание',
+    'Обновлено',
+  ];
+  const lines = [
+    headers.join(';'),
+    ...rows.map((r) =>
+      [
+        r.buildingName,
+        r.apartmentNumber,
+        r.status,
+        r.flags.join(', '),
+        r.doorDefectDetails.join(', '),
+        r.windowDetails.join(', '),
+        r.storageMaterial,
+        r.storageOwner,
+        r.storageDeadline,
+        r.keyHolder,
+        r.sealed ? 'Да' : 'Нет',
+        r.inspector,
+        r.inspectedAt,
+        r.photoCount,
+        r.note,
+        r.updatedAt,
+      ]
+        .map(esc)
+        .join(';')
+    ),
+  ];
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  triggerBlobDownload(blob, 'don_feed.csv');
 }
 
 export async function fetchBuildingReportData(buildingId, opts = {}) {
@@ -274,7 +532,10 @@ function triggerUrlDownload(url) {
 export async function downloadSinglePhoto(buildingId, aptNum, photoId) {
   const mode = await detectMode();
   if (mode === 'local') return localDownloadSinglePhoto(buildingId, aptNum, photoId, false);
-  triggerUrlDownload(apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}/download`));
+  const structured = Boolean(loadSettings().structuredFilenames);
+  triggerUrlDownload(
+    apiUrl(`/api/buildings/${buildingId}/apartments/${aptNum}/photos/${photoId}/download?structured=${structured}`)
+  );
 }
 
 export async function getSinglePhotoBlob(buildingId, aptNum, photoId) {
@@ -338,6 +599,89 @@ export async function importBackup(file) {
   return localImportBackupJson(file);
 }
 
+export async function mergeBackup(file) {
+  return localMergeBackupJson(file);
+}
+
 export async function clearLocalPhotos() {
   return localClearAllPhotos();
+}
+
+export async function pushCloudBackup(cloudConfig) {
+  if (!cloudConfig?.endpoint) throw new Error('Укажите URL облачного хранилища');
+  const payload = await localExportBackupPayload();
+  const mode = await detectMode();
+  if (mode === 'server') {
+    const res = await fetch(apiUrl('/api/cloud-push'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: cloudConfig.endpoint,
+        token: cloudConfig.token,
+        payload,
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Ошибка отправки в облако');
+    }
+    return res.json();
+  }
+  const headers = { 'Content-Type': 'application/json' };
+  if (cloudConfig.token) headers['Authorization'] = `Bearer ${cloudConfig.token}`;
+  const r = await fetch(cloudConfig.endpoint, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) throw new Error(`Облако вернуло статус ${r.status}`);
+  return { ok: true };
+}
+
+export async function getOfflineQueueCount() {
+  const q = await localGetOfflineQueue();
+  return q.length;
+}
+
+export async function syncOfflineQueue() {
+  const mode = await detectMode();
+  if (mode !== 'server') return { synced: 0, remaining: 0 };
+  const queue = await localGetOfflineQueue();
+  let synced = 0;
+  for (const op of queue) {
+    try {
+      if (op.type === 'patchApt') {
+        const res = await fetch(apiUrl(`/api/buildings/${op.buildingId}/apartments/${op.aptNum}`), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(op.patch),
+        });
+        if (!res.ok) continue;
+      } else if (op.type === 'uploadPhotos') {
+        const form = new FormData();
+        form.append('tag', op.defaultTag || 'Общий вид');
+        form.append('room', op.meta?.room || 'Общее');
+        form.append('role', op.meta?.role || 'normal');
+        if (op.meta?.pairId) form.append('pairId', op.meta.pairId);
+        form.append('captions', JSON.stringify(op.items.map((x) => x.caption || '')));
+        form.append('exifList', JSON.stringify(op.items.map((x) => x.exif || null)));
+        form.append('qualityList', JSON.stringify(op.items.map((x) => x.qualityFlags || [])));
+        for (const x of op.items) {
+          const blob = await dataUrlToBlob(x.dataUrl);
+          form.append('photos', new File([blob], x.name || 'photo.jpg', { type: x.type || 'image/jpeg' }));
+        }
+        const res = await fetch(
+          apiUrl(`/api/buildings/${op.buildingId}/apartments/${op.aptNum}/photos`),
+          { method: 'POST', body: form }
+        );
+        if (!res.ok) continue;
+      }
+      await localRemoveOfflineOp(op.id);
+      synced++;
+    } catch {
+      break;
+    }
+  }
+  const rest = await localGetOfflineQueue();
+  return { synced, remaining: rest.length };
 }

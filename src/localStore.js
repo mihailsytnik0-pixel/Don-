@@ -1,5 +1,7 @@
 import JSZip from 'jszip';
 import { blobToDataUrl, dataUrlToBlob } from './imageTools.js';
+import { computeFileSha256 } from './exifTools.js';
+import { buildStructuredFileName, loadSettings } from './utils.js';
 
 export const BUILDINGS = [
   { id: 1, name: 'Корпус 1', shortName: '1 корпус', from: 1, to: 224 },
@@ -48,9 +50,11 @@ export const ROOM_OPTIONS = [
 ];
 
 const DB_NAME = 'don_photo_reporting_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_APTS = 'apartments';
 const STORE_PHOTOS = 'photos';
+const STORE_TRASH = 'trash';
+const STORE_QUEUE = 'offlineQueue';
 
 const objectUrlCache = new Map();
 
@@ -83,6 +87,13 @@ function openDB() {
         const ps = db.createObjectStore(STORE_PHOTOS, { keyPath: 'id' });
         ps.createIndex('aptKey', 'aptKey', { unique: false });
       }
+      if (!db.objectStoreNames.contains(STORE_TRASH)) {
+        const ts = db.createObjectStore(STORE_TRASH, { keyPath: 'id' });
+        ts.createIndex('aptKey', 'aptKey', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_QUEUE)) {
+        db.createObjectStore(STORE_QUEUE, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -110,6 +121,50 @@ function getBuilding(buildingId) {
 
 function aptKey(buildingId, aptNum) {
   return `${Number(buildingId)}:${Number(aptNum)}`;
+}
+
+function defaultAptRecord(bId, aptNum) {
+  return {
+    key: aptKey(bId, aptNum),
+    buildingId: Number(bId),
+    apartmentNumber: Number(aptNum),
+    status: 'not_started',
+    flags: [],
+    doorDefectDetails: [],
+    windowDetails: [],
+    windowSashes: '',
+    storageInfo: { material: '', owner: '', deadline: '' },
+    keyInfo: { holder: '', issuedAt: '', note: '' },
+    sealed: false,
+    sealedAt: '',
+    meters: { coldWater: '', hotWater: '', electricity: '', heat: '' },
+    note: '',
+    inspector: '',
+    inspectedAt: '',
+    checklist: {},
+    favorite: false,
+    comments: [],
+    signatures: { inspectorSig: '', receiverSig: '', signedAt: '' },
+    updatedAt: null,
+  };
+}
+
+function normalizeAptRecord(rec, bId, aptNum) {
+  const def = defaultAptRecord(bId, aptNum);
+  if (!rec) return def;
+  return {
+    ...def,
+    ...rec,
+    flags: Array.isArray(rec.flags) ? rec.flags : [],
+    doorDefectDetails: Array.isArray(rec.doorDefectDetails) ? rec.doorDefectDetails : [],
+    windowDetails: Array.isArray(rec.windowDetails) ? rec.windowDetails : [],
+    storageInfo: { ...def.storageInfo, ...(rec.storageInfo || {}) },
+    keyInfo: { ...def.keyInfo, ...(rec.keyInfo || {}) },
+    meters: { ...def.meters, ...(rec.meters || {}) },
+    signatures: { ...def.signatures, ...(rec.signatures || {}) },
+    comments: Array.isArray(rec.comments) ? rec.comments : [],
+    checklist: rec.checklist && typeof rec.checklist === 'object' ? rec.checklist : {},
+  };
 }
 
 function folderLabel(buildingId, aptNum) {
@@ -140,11 +195,25 @@ function getExt(photo) {
   if (m) return m[0].toLowerCase();
   if (photo.mimeType === 'image/png') return '.png';
   if (photo.mimeType === 'image/webp') return '.webp';
+  if (photo.mimeType?.startsWith('video/')) return '.mp4';
+  if (photo.mimeType?.startsWith('audio/')) return '.webm';
   return '.jpg';
 }
 
-function buildDownloadPhotoName(aptNumber, photo, index = null) {
+function buildDownloadPhotoName(aptNumber, photo, index = null, buildingId = null) {
   const ext = getExt(photo);
+  const useStructured = loadSettings().structuredFilenames;
+  if (useStructured && buildingId) {
+    return buildStructuredFileName({
+      buildingId,
+      aptNumber,
+      index: index ?? 0,
+      tag: photo.tag,
+      caption: photo.caption,
+      createdAt: photo.createdAt,
+      ext,
+    });
+  }
   const prefix = index !== null ? `${String(index + 1).padStart(2, '0')}_` : '';
   const captionPart = sanitizeFilenamePart(photo.caption);
   if (captionPart) {
@@ -182,21 +251,28 @@ function buildCaptionsTxt(building, meta) {
     `ФОТООТЧЁТ: ${building.name}, Квартира №${meta.apartmentNumber}`,
     `Статус: ${meta.status}`,
     flagsStr ? `Особые отметки: ${flagsStr}` : null,
+    meta.sealed ? `Опечатана: Да (${meta.sealedAt || 'дата не указана'})` : null,
+    meta.keyInfo?.holder ? `Ключ у: ${meta.keyInfo.holder} (${meta.keyInfo.issuedAt || ''})` : null,
+    meta.storageInfo?.material
+      ? `Чужой склад: ${meta.storageInfo.material} / ${meta.storageInfo.owner || ''}`
+      : null,
     meta.inspector ? `Проверяющий: ${meta.inspector}` : null,
     meta.inspectedAt ? `Дата осмотра: ${meta.inspectedAt}` : null,
     meta.note ? `Примечание к квартире: ${meta.note}` : null,
-    `Всего фотографий: ${meta.photos.length}`,
+    `Всего файлов: ${meta.photos.length}`,
     `Дата формирования: ${new Date().toLocaleString('ru-RU')}`,
     '='.repeat(60),
     '',
   ].filter((x) => x !== null);
 
   meta.photos.forEach((p, idx) => {
-    const fileName = buildDownloadPhotoName(meta.apartmentNumber, p, idx);
+    const fileName = buildDownloadPhotoName(meta.apartmentNumber, p, idx, building.id);
     lines.push(`${idx + 1}. Файл: ${fileName}`);
     lines.push(`   Оригинал: ${p.originalName}`);
     lines.push(`   Зона: ${p.room || 'Общее'} · Категория: ${p.tag || 'Общий вид'}`);
     lines.push(`   Подпись: ${p.caption ? p.caption : '— без подписи —'}`);
+    if (p.sha256) lines.push(`   SHA-256: ${p.sha256}`);
+    if (p.exif?.dateTime) lines.push(`   EXIF дата: ${p.exif.dateTime}`);
     lines.push(`   Загружено: ${new Date(p.createdAt).toLocaleString('ru-RU')}`);
     lines.push('');
   });
@@ -209,8 +285,9 @@ function buildOfflineHtml(building, meta) {
     (fid) => SPECIAL_FLAGS.find((sf) => sf.id === fid)?.label || fid
   );
   const cards = meta.photos
+    .filter((p) => (p.mediaType || 'image') === 'image')
     .map((p, idx) => {
-      const fileName = buildDownloadPhotoName(meta.apartmentNumber, p, idx);
+      const fileName = buildDownloadPhotoName(meta.apartmentNumber, p, idx, building.id);
       return `
         <div class="card">
           <div class="img-wrap">
@@ -219,7 +296,7 @@ function buildOfflineHtml(building, meta) {
           <div class="meta">
             <div class="tag">${escapeHtml(p.room || 'Общее')} · ${escapeHtml(p.tag || 'Общий вид')} · #${idx + 1}</div>
             <div class="caption">${p.caption ? escapeHtml(p.caption) : '<em>Без подписи</em>'}</div>
-            <div class="date">${escapeHtml(new Date(p.createdAt).toLocaleString('ru-RU'))}</div>
+            <div class="date">${escapeHtml(new Date(p.createdAt).toLocaleString('ru-RU'))}${p.sha256 ? ` · SHA256: ${escapeHtml(p.sha256.slice(0, 12))}…` : ''}</div>
           </div>
         </div>
       `;
@@ -345,32 +422,36 @@ export async function localFetchBuildingApartments(buildingId) {
 
   for (let apt = b.from; apt <= b.to; apt++) {
     const k = aptKey(b.id, apt);
-    const rec = aptMap.get(k);
+    const rec = normalizeAptRecord(aptMap.get(k), b.id, apt);
     const list = photosByApt.get(k) || [];
-    const st = rec?.status && statusCounts[rec.status] !== undefined ? rec.status : 'not_started';
+    const st = statusCounts[rec.status] !== undefined ? rec.status : 'not_started';
     statusCounts[st]++;
-    const flags = Array.isArray(rec?.flags) ? rec.flags : [];
-    for (const f of flags) {
+    for (const f of rec.flags) {
       if (flagCounts[f] !== undefined) flagCounts[f]++;
     }
     if (list.length > 0) apartmentsWithPhotos++;
     totalPhotos += list.length;
-    const lastPhoto = list.length > 0 ? list[list.length - 1] : null;
+    const lastImg = [...list].reverse().find((p) => (p.mediaType || 'image') === 'image') || null;
 
     apartments.push({
       buildingId: b.id,
       apartmentNumber: apt,
       folderName: folderLabel(b.id, apt),
       status: st,
-      flags,
-      note: rec?.note || '',
-      inspector: rec?.inspector || '',
-      inspectedAt: rec?.inspectedAt || '',
-      checklist: rec?.checklist || {},
-      favorite: Boolean(rec?.favorite),
+      flags: rec.flags,
+      doorDefectDetails: rec.doorDefectDetails,
+      windowDetails: rec.windowDetails,
+      storageInfo: rec.storageInfo,
+      keyInfo: rec.keyInfo,
+      sealed: Boolean(rec.sealed),
+      note: rec.note,
+      inspector: rec.inspector,
+      inspectedAt: rec.inspectedAt,
+      checklist: rec.checklist,
+      favorite: Boolean(rec.favorite),
       photoCount: list.length,
-      updatedAt: rec?.updatedAt || null,
-      coverPhotoUrl: lastPhoto ? getPhotoObjectUrl(lastPhoto) : null,
+      updatedAt: rec.updatedAt,
+      coverPhotoUrl: lastImg ? getPhotoObjectUrl(lastImg) : null,
       captionedCount: list.filter((p) => p.caption && p.caption.trim().length > 0).length,
     });
   }
@@ -403,20 +484,12 @@ export async function localFetchApartmentDetail(buildingId, aptNum) {
   await txDone(tx);
 
   sortPhotos(photos);
+  const norm = normalizeAptRecord(rec, b.id, num);
 
   return {
     building: b,
     folderName: folderLabel(b.id, num),
-    buildingId: b.id,
-    apartmentNumber: num,
-    status: rec?.status || 'not_started',
-    flags: Array.isArray(rec?.flags) ? rec.flags : [],
-    note: rec?.note || '',
-    inspector: rec?.inspector || '',
-    inspectedAt: rec?.inspectedAt || '',
-    checklist: rec?.checklist || {},
-    favorite: Boolean(rec?.favorite),
-    updatedAt: rec?.updatedAt || null,
+    ...norm,
     photos: photos.map((p) => ({
       ...p,
       url: getPhotoObjectUrl(p),
@@ -431,28 +504,58 @@ export async function localUpdateApartment(buildingId, aptNum, patch) {
   const db = await openDB();
   const tx = db.transaction([STORE_APTS], 'readwrite');
   const store = tx.objectStore(STORE_APTS);
-  const existing = (await reqToPromise(store.get(k))) || {
-    key: k,
-    buildingId: b.id,
-    apartmentNumber: num,
-    status: 'not_started',
-    flags: [],
-    note: '',
-    inspector: '',
-    inspectedAt: '',
-    checklist: {},
-    favorite: false,
-  };
+  const existing = normalizeAptRecord(await reqToPromise(store.get(k)), b.id, num);
+
   if (typeof patch.status === 'string') existing.status = patch.status;
   if (typeof patch.note === 'string') existing.note = patch.note;
   if (typeof patch.inspector === 'string') existing.inspector = patch.inspector;
   if (typeof patch.inspectedAt === 'string') existing.inspectedAt = patch.inspectedAt;
   if (typeof patch.favorite === 'boolean') existing.favorite = patch.favorite;
+  if (typeof patch.sealed === 'boolean') existing.sealed = patch.sealed;
+  if (typeof patch.sealedAt === 'string') existing.sealedAt = patch.sealedAt;
+  if (typeof patch.windowSashes === 'string') existing.windowSashes = patch.windowSashes;
   if (Array.isArray(patch.flags)) existing.flags = patch.flags;
+  if (Array.isArray(patch.doorDefectDetails)) existing.doorDefectDetails = patch.doorDefectDetails;
+  if (Array.isArray(patch.windowDetails)) existing.windowDetails = patch.windowDetails;
+  if (patch.storageInfo && typeof patch.storageInfo === 'object') {
+    existing.storageInfo = { ...existing.storageInfo, ...patch.storageInfo };
+  }
+  if (patch.keyInfo && typeof patch.keyInfo === 'object') {
+    existing.keyInfo = { ...existing.keyInfo, ...patch.keyInfo };
+  }
+  if (patch.meters && typeof patch.meters === 'object') {
+    existing.meters = { ...existing.meters, ...patch.meters };
+  }
+  if (patch.signatures && typeof patch.signatures === 'object') {
+    existing.signatures = { ...existing.signatures, ...patch.signatures };
+  }
   if (patch.checklist && typeof patch.checklist === 'object') {
-    existing.checklist = { ...(existing.checklist || {}), ...patch.checklist };
+    existing.checklist = { ...existing.checklist, ...patch.checklist };
   }
   existing.updatedAt = new Date().toISOString();
+  store.put(existing);
+  await txDone(tx);
+  return existing;
+}
+
+export async function localAddComment(buildingId, aptNum, { author, role, text }) {
+  const b = getBuilding(buildingId);
+  const num = Number(aptNum);
+  const k = aptKey(b.id, num);
+  const db = await openDB();
+  const tx = db.transaction([STORE_APTS], 'readwrite');
+  const store = tx.objectStore(STORE_APTS);
+  const existing = normalizeAptRecord(await reqToPromise(store.get(k)), b.id, num);
+  const comment = {
+    id: `c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    author: author || 'Пользователь',
+    role: role || 'inspector',
+    text: String(text || '').trim(),
+    createdAt: new Date().toISOString(),
+  };
+  if (!comment.text) throw new Error('Пустой комментарий');
+  existing.comments.push(comment);
+  existing.updatedAt = comment.createdAt;
   store.put(existing);
   await txDone(tx);
   return existing;
@@ -469,19 +572,7 @@ export async function localBatchUpdateApartments(buildingId, aptNumbers, patch) 
     const num = Number(aptNum);
     if (num < b.from || num > b.to) continue;
     const k = aptKey(b.id, num);
-    const existing = (await reqToPromise(store.get(k))) || {
-      key: k,
-      buildingId: b.id,
-      apartmentNumber: num,
-      status: 'not_started',
-      flags: [],
-      note: '',
-      inspector: '',
-      inspectedAt: '',
-      checklist: {},
-      favorite: false,
-    };
-    if (!Array.isArray(existing.flags)) existing.flags = [];
+    const existing = normalizeAptRecord(await reqToPromise(store.get(k)), b.id, num);
     if (typeof patch.status === 'string' && patch.status) existing.status = patch.status;
     if (typeof patch.addFlag === 'string' && patch.addFlag) {
       if (!existing.flags.includes(patch.addFlag)) existing.flags.push(patch.addFlag);
@@ -511,43 +602,49 @@ export async function localUploadPhotos(
   const k = aptKey(b.id, num);
   const now = new Date().toISOString();
 
+  const prepared = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
+    const sha256 = item.sha256 || (await computeFileSha256(item.file));
+    const mime = item.file.type || 'image/jpeg';
+    const mediaType = mime.startsWith('video/')
+      ? 'video'
+      : mime.startsWith('audio/')
+        ? 'audio'
+        : 'image';
+    prepared.push({ item, sha256, mime, mediaType });
+  }
+
   const db = await openDB();
   const tx = db.transaction([STORE_APTS, STORE_PHOTOS], 'readwrite');
   const aptStore = tx.objectStore(STORE_APTS);
   const photoStore = tx.objectStore(STORE_PHOTOS);
 
-  const existingApt = (await reqToPromise(aptStore.get(k))) || {
-    key: k,
-    buildingId: b.id,
-    apartmentNumber: num,
-    status: 'not_started',
-    flags: [],
-    note: '',
-    inspector: '',
-    inspectedAt: '',
-    checklist: {},
-    favorite: false,
-  };
+  const existingApt = normalizeAptRecord(await reqToPromise(aptStore.get(k)), b.id, num);
   const currentPhotos = await reqToPromise(photoStore.index('aptKey').getAll(k));
   const baseOrder = currentPhotos.length;
 
   const added = [];
-  items.forEach((item, idx) => {
+  prepared.forEach(({ item, sha256, mime, mediaType }, idx) => {
     const id = `p_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 8)}`;
     const photo = {
       id,
       aptKey: k,
       buildingId: b.id,
       apartmentNumber: num,
-      originalName: item.file.name || `photo_${idx + 1}.jpg`,
+      originalName: item.file.name || `file_${idx + 1}.jpg`,
       caption: (item.caption || '').trim(),
       tag: defaultTag || 'Общий вид',
       room: item.room || room || 'Общее',
       role: item.role || role || 'normal',
       pairId: item.pairId || pairId || null,
+      mediaType,
+      sha256,
+      exif: item.exif || null,
+      qualityFlags: item.qualityFlags || [],
       order: baseOrder + idx,
       size: item.file.size,
-      mimeType: item.file.type || 'image/jpeg',
+      mimeType: mime,
       createdAt: new Date(Date.now() + idx).toISOString(),
       updatedAt: now,
       blob: item.file,
@@ -584,6 +681,7 @@ export async function localUpdatePhoto(buildingId, aptNum, photoId, patch) {
 }
 
 export async function localReplacePhotoFile(buildingId, aptNum, photoId, file) {
+  const sha256 = await computeFileSha256(file);
   const db = await openDB();
   const tx = db.transaction([STORE_PHOTOS], 'readwrite');
   const store = tx.objectStore(STORE_PHOTOS);
@@ -592,11 +690,80 @@ export async function localReplacePhotoFile(buildingId, aptNum, photoId, file) {
   photo.blob = file;
   photo.size = file.size;
   photo.mimeType = file.type || 'image/jpeg';
+  photo.sha256 = sha256;
   photo.updatedAt = new Date().toISOString();
   store.put(photo);
   await txDone(tx);
   invalidatePhotoUrl(photoId);
   return { ...photo, url: getPhotoObjectUrl(photo) };
+}
+
+export async function localCopyPhotoToApartments(buildingId, aptNum, photoId, targets) {
+  const db = await openDB();
+  const txRead = db.transaction([STORE_PHOTOS], 'readonly');
+  const srcPhoto = await reqToPromise(txRead.objectStore(STORE_PHOTOS).get(photoId));
+  await txDone(txRead);
+  if (!srcPhoto) throw new Error('Фото не найдено');
+
+  const b = getBuilding(buildingId);
+  const now = new Date().toISOString();
+  let copiedCount = 0;
+
+  const tx = db.transaction([STORE_APTS, STORE_PHOTOS], 'readwrite');
+  const aptStore = tx.objectStore(STORE_APTS);
+  const photoStore = tx.objectStore(STORE_PHOTOS);
+
+  for (const t of targets) {
+    const tApt = Number(t);
+    if (!b || tApt < b.from || tApt > b.to || tApt === Number(aptNum)) continue;
+    const tk = aptKey(b.id, tApt);
+    const dstApt = normalizeAptRecord(await reqToPromise(aptStore.get(tk)), b.id, tApt);
+    const existingList = await reqToPromise(photoStore.index('aptKey').getAll(tk));
+    const newPhoto = {
+      ...srcPhoto,
+      id: `p_${Date.now()}_${tApt}_${Math.random().toString(36).slice(2, 6)}`,
+      aptKey: tk,
+      apartmentNumber: tApt,
+      order: existingList.length,
+      createdAt: now,
+      updatedAt: now,
+    };
+    photoStore.put(newPhoto);
+    if (dstApt.status === 'not_started') dstApt.status = 'in_progress';
+    dstApt.updatedAt = now;
+    aptStore.put(dstApt);
+    copiedCount++;
+  }
+  await txDone(tx);
+  return { copiedCount };
+}
+
+export async function localCopyApartmentTemplate(buildingId, fromApt, toApts) {
+  const b = getBuilding(buildingId);
+  const db = await openDB();
+  const tx = db.transaction([STORE_APTS], 'readwrite');
+  const store = tx.objectStore(STORE_APTS);
+  const src = normalizeAptRecord(await reqToPromise(store.get(aptKey(b.id, fromApt))), b.id, fromApt);
+  const now = new Date().toISOString();
+  let copiedCount = 0;
+
+  for (const t of toApts) {
+    const tApt = Number(t);
+    if (!b || tApt < b.from || tApt > b.to || tApt === Number(fromApt)) continue;
+    const dst = normalizeAptRecord(await reqToPromise(store.get(aptKey(b.id, tApt))), b.id, tApt);
+    dst.status = src.status;
+    dst.flags = [...src.flags];
+    dst.doorDefectDetails = [...src.doorDefectDetails];
+    dst.windowDetails = [...src.windowDetails];
+    dst.windowSashes = src.windowSashes;
+    dst.note = src.note;
+    dst.checklist = { ...src.checklist };
+    dst.updatedAt = now;
+    store.put(dst);
+    copiedCount++;
+  }
+  await txDone(tx);
+  return { copiedCount };
 }
 
 export async function localReorderPhotos(buildingId, aptNum, orderedIds) {
@@ -631,17 +798,76 @@ export async function localBatchUpdateCaptions(buildingId, aptNum, updates) {
   await txDone(tx);
 }
 
-export async function localDeletePhoto(buildingId, aptNum, photoId) {
+export async function localDeletePhoto(buildingId, aptNum, photoId, softDelete = false) {
   const db = await openDB();
-  const tx = db.transaction([STORE_PHOTOS], 'readwrite');
-  tx.objectStore(STORE_PHOTOS).delete(photoId);
+  const tx = db.transaction([STORE_PHOTOS, STORE_TRASH], 'readwrite');
+  const photoStore = tx.objectStore(STORE_PHOTOS);
+  const trashStore = tx.objectStore(STORE_TRASH);
+  const existing = await reqToPromise(photoStore.get(photoId));
+  if (existing && softDelete) {
+    trashStore.put({
+      ...existing,
+      deletedAt: new Date().toISOString(),
+    });
+  }
+  photoStore.delete(photoId);
   await txDone(tx);
   invalidatePhotoUrl(photoId);
 }
 
-export async function localSearchAll(query) {
+export async function localListTrash() {
+  const db = await openDB();
+  const tx = db.transaction([STORE_TRASH], 'readonly');
+  const items = await reqToPromise(tx.objectStore(STORE_TRASH).getAll());
+  await txDone(tx);
+  return items.map((t) => ({
+    ...t,
+    buildingName: getBuilding(t.buildingId)?.name || `Корпус ${t.buildingId}`,
+    url: getPhotoObjectUrl(t),
+  }));
+}
+
+export async function localRestoreTrashedPhoto(photoId) {
+  const db = await openDB();
+  const tx = db.transaction([STORE_PHOTOS, STORE_TRASH], 'readwrite');
+  const trashStore = tx.objectStore(STORE_TRASH);
+  const photoStore = tx.objectStore(STORE_PHOTOS);
+  const item = await reqToPromise(trashStore.get(photoId));
+  if (!item) throw new Error('Файл не найден в корзине');
+  const restored = { ...item };
+  delete restored.deletedAt;
+  photoStore.put(restored);
+  trashStore.delete(photoId);
+  await txDone(tx);
+}
+
+export async function localPurgeTrashedPhoto(photoId) {
+  const db = await openDB();
+  const tx = db.transaction([STORE_TRASH], 'readwrite');
+  tx.objectStore(STORE_TRASH).delete(photoId);
+  await txDone(tx);
+  invalidatePhotoUrl(photoId);
+}
+
+export async function localSearchAll(query, dateRange = 'all') {
   const q = String(query || '').trim().toLowerCase();
-  if (!q) return { apartments: [], photos: [] };
+  const now = Date.now();
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const startOfYesterday = startOfToday.getTime() - 86400000;
+  const sevenDaysAgo = now - 7 * 86400000;
+
+  const matchesDate = (iso) => {
+    if (!dateRange || dateRange === 'all') return true;
+    if (!iso) return false;
+    const t = new Date(iso).getTime();
+    if (dateRange === 'today') return t >= startOfToday.getTime();
+    if (dateRange === 'yesterday') return t >= startOfYesterday && t < startOfToday.getTime();
+    if (dateRange === 'week') return t >= sevenDaysAgo;
+    return true;
+  };
+
+  if (!q && (!dateRange || dateRange === 'all')) return { apartments: [], photos: [] };
 
   const { aptMap, photosByApt } = await loadAllRecords();
   const matchedApartments = [];
@@ -650,31 +876,42 @@ export async function localSearchAll(query) {
   for (const b of BUILDINGS) {
     for (let apt = b.from; apt <= b.to; apt++) {
       const k = aptKey(b.id, apt);
-      const rec = aptMap.get(k);
+      const rec = normalizeAptRecord(aptMap.get(k), b.id, apt);
       const list = photosByApt.get(k) || [];
-      const flags = Array.isArray(rec?.flags) ? rec.flags : [];
-      const flagLabels = flags.map(
+      const flagLabels = rec.flags.map(
         (fid) => SPECIAL_FLAGS.find((sf) => sf.id === fid)?.label || fid
       );
-      const aptText = [String(apt), rec?.note || '', rec?.inspector || '', ...flagLabels]
+      const aptText = [
+        String(apt),
+        rec.note,
+        rec.inspector,
+        rec.keyInfo?.holder,
+        rec.storageInfo?.owner,
+        rec.storageInfo?.material,
+        ...rec.doorDefectDetails,
+        ...rec.windowDetails,
+        ...flagLabels,
+      ]
         .join(' ')
         .toLowerCase();
 
-      if (aptText.includes(q)) {
-        matchedApartments.push({
-          buildingId: b.id,
-          buildingName: b.name,
-          apartmentNumber: apt,
-          status: rec?.status || 'not_started',
-          flags,
-          note: rec?.note || '',
-          photoCount: list.length,
-        });
+      if ((!q || aptText.includes(q)) && matchesDate(rec.updatedAt)) {
+        if (q || rec.updatedAt) {
+          matchedApartments.push({
+            buildingId: b.id,
+            buildingName: b.name,
+            apartmentNumber: apt,
+            status: rec.status,
+            flags: rec.flags,
+            note: rec.note,
+            photoCount: list.length,
+          });
+        }
       }
 
       for (const p of list) {
         const pText = [p.caption, p.tag, p.room, p.originalName].join(' ').toLowerCase();
-        if (pText.includes(q)) {
+        if ((!q || pText.includes(q)) && matchesDate(p.createdAt)) {
           matchedPhotos.push({
             ...p,
             buildingId: b.id,
@@ -688,7 +925,7 @@ export async function localSearchAll(query) {
   }
 
   return {
-    apartments: matchedApartments.slice(0, 100),
+    apartments: matchedApartments.slice(0, 120),
     photos: matchedPhotos.slice(0, 200),
   };
 }
@@ -708,18 +945,23 @@ export async function localGetIssuesFeed() {
   for (const b of BUILDINGS) {
     for (let apt = b.from; apt <= b.to; apt++) {
       const k = aptKey(b.id, apt);
-      const rec = aptMap.get(k);
+      const rec = normalizeAptRecord(aptMap.get(k), b.id, apt);
       const list = photosByApt.get(k) || [];
-      const flags = Array.isArray(rec?.flags) ? rec.flags : [];
-      if (flags.length > 0 || rec?.status === 'issues') {
+      if (rec.flags.length > 0 || rec.status === 'issues') {
         flaggedApartments.push({
           buildingId: b.id,
           buildingName: b.name,
           apartmentNumber: apt,
-          status: rec?.status || 'not_started',
-          flags,
-          note: rec?.note || '',
-          inspector: rec?.inspector || '',
+          status: rec.status,
+          flags: rec.flags,
+          doorDefectDetails: rec.doorDefectDetails,
+          windowDetails: rec.windowDetails,
+          storageInfo: rec.storageInfo,
+          keyInfo: rec.keyInfo,
+          sealed: Boolean(rec.sealed),
+          note: rec.note,
+          inspector: rec.inspector,
+          inspectedAt: rec.inspectedAt,
           photoCount: list.length,
         });
       }
@@ -740,6 +982,141 @@ export async function localGetIssuesFeed() {
   return { flaggedApartments, defectPhotos };
 }
 
+export async function localGetAnalyticsData(perFloor = 8) {
+  const { aptMap, photosByApt } = await loadAllRecords();
+  const buildingsStats = [];
+  const topDefectsMap = new Map();
+  const inspectorMap = new Map();
+  const floorHeatmap = {};
+  const dailyActivity = {};
+
+  for (const b of BUILDINGS) {
+    const statusCounts = { not_started: 0, in_progress: 0, issues: 0, done: 0 };
+    const flagCounts = { door_defect: 0, no_window: 0, foreign_storage: 0, no_key: 0 };
+    let totalPhotos = 0;
+    let sealedCount = 0;
+
+    for (let apt = b.from; apt <= b.to; apt++) {
+      const k = aptKey(b.id, apt);
+      const meta = normalizeAptRecord(aptMap.get(k), b.id, apt);
+      const list = photosByApt.get(k) || [];
+
+      statusCounts[meta.status] = (statusCounts[meta.status] || 0) + 1;
+      if (meta.sealed) sealedCount++;
+      for (const f of meta.flags) {
+        if (flagCounts[f] !== undefined) flagCounts[f]++;
+        const label = SPECIAL_FLAGS.find((sf) => sf.id === f)?.label || f;
+        topDefectsMap.set(label, (topDefectsMap.get(label) || 0) + 1);
+      }
+      for (const dd of meta.doorDefectDetails) {
+        topDefectsMap.set(`Дверь: ${dd}`, (topDefectsMap.get(`Дверь: ${dd}`) || 0) + 1);
+      }
+      for (const wd of meta.windowDetails) {
+        topDefectsMap.set(`Окно: ${wd}`, (topDefectsMap.get(`Окно: ${wd}`) || 0) + 1);
+      }
+
+      const relIdx = apt - b.from;
+      const floor = Math.floor(relIdx / Math.max(1, perFloor)) + 1;
+      const fKey = `${b.id}:${floor}`;
+      if (!floorHeatmap[fKey]) {
+        floorHeatmap[fKey] = {
+          buildingId: b.id,
+          buildingName: b.name,
+          floor,
+          total: 0,
+          issues: 0,
+          flagged: 0,
+          done: 0,
+        };
+      }
+      floorHeatmap[fKey].total++;
+      if (meta.status === 'issues') floorHeatmap[fKey].issues++;
+      if (meta.flags.length > 0) floorHeatmap[fKey].flagged++;
+      if (meta.status === 'done') floorHeatmap[fKey].done++;
+
+      if (meta.inspector) {
+        const cur = inspectorMap.get(meta.inspector) || {
+          name: meta.inspector,
+          apartments: 0,
+          photos: 0,
+          issues: 0,
+          done: 0,
+        };
+        cur.apartments++;
+        cur.photos += list.length;
+        if (meta.status === 'issues' || meta.flags.length > 0) cur.issues++;
+        if (meta.status === 'done') cur.done++;
+        inspectorMap.set(meta.inspector, cur);
+      }
+
+      totalPhotos += list.length;
+      for (const p of list) {
+        const day = (p.createdAt || '').slice(0, 10);
+        if (day) dailyActivity[day] = (dailyActivity[day] || 0) + 1;
+        if (p.tag && !['Общий вид', 'Устранено'].includes(p.tag)) {
+          topDefectsMap.set(p.tag, (topDefectsMap.get(p.tag) || 0) + 1);
+        }
+      }
+    }
+
+    buildingsStats.push({
+      buildingId: b.id,
+      buildingName: b.name,
+      totalApartments: b.to - b.from + 1,
+      totalPhotos,
+      sealedCount,
+      statusCounts,
+      flagCounts,
+    });
+  }
+
+  return {
+    buildingsStats,
+    topDefects: Array.from(topDefectsMap.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10),
+    inspectors: Array.from(inspectorMap.values()).sort((a, b) => b.apartments - a.apartments),
+    heatmap: Object.values(floorHeatmap),
+    dailySeries: Object.entries(dailyActivity)
+      .map(([date, count]) => ({ date, count }))
+      .sort((a, b) => (a.date < b.date ? -1 : 1))
+      .slice(-14),
+  };
+}
+
+export async function localGetFlatExportFeed() {
+  const { aptMap, photosByApt } = await loadAllRecords();
+  const rows = [];
+  for (const b of BUILDINGS) {
+    for (let apt = b.from; apt <= b.to; apt++) {
+      const k = aptKey(b.id, apt);
+      const meta = normalizeAptRecord(aptMap.get(k), b.id, apt);
+      const list = photosByApt.get(k) || [];
+      rows.push({
+        buildingId: b.id,
+        buildingName: b.name,
+        apartmentNumber: apt,
+        status: meta.status,
+        flags: meta.flags.map((f) => SPECIAL_FLAGS.find((sf) => sf.id === f)?.label || f),
+        doorDefectDetails: meta.doorDefectDetails,
+        windowDetails: meta.windowDetails,
+        storageMaterial: meta.storageInfo?.material || '',
+        storageOwner: meta.storageInfo?.owner || '',
+        storageDeadline: meta.storageInfo?.deadline || '',
+        keyHolder: meta.keyInfo?.holder || '',
+        sealed: Boolean(meta.sealed),
+        inspector: meta.inspector || '',
+        inspectedAt: meta.inspectedAt || '',
+        photoCount: list.length,
+        note: meta.note || '',
+        updatedAt: meta.updatedAt || '',
+      });
+    }
+  }
+  return rows;
+}
+
 export async function localFetchBuildingReportData(buildingId, opts = {}) {
   const { onlyWithPhotos = true, apartments: aptFilterArr = null, status = null, flag = null } =
     typeof opts === 'boolean' ? { onlyWithPhotos: opts } : opts;
@@ -752,22 +1129,14 @@ export async function localFetchBuildingReportData(buildingId, opts = {}) {
   for (let apt = b.from; apt <= b.to; apt++) {
     if (aptFilter && !aptFilter.has(apt)) continue;
     const k = aptKey(b.id, apt);
-    const rec = aptMap.get(k);
+    const rec = normalizeAptRecord(aptMap.get(k), b.id, apt);
     const list = photosByApt.get(k) || [];
-    const st = rec?.status || 'not_started';
-    const flags = Array.isArray(rec?.flags) ? rec.flags : [];
-    if (status && st !== status) continue;
-    if (flag && !flags.includes(flag)) continue;
-    if (onlyWithPhotos && list.length === 0 && !rec?.note && flags.length === 0) continue;
+    if (status && rec.status !== status) continue;
+    if (flag && !rec.flags.includes(flag)) continue;
+    if (onlyWithPhotos && list.length === 0 && !rec.note && rec.flags.length === 0) continue;
     apartments.push({
-      buildingId: b.id,
+      ...rec,
       buildingName: b.name,
-      apartmentNumber: apt,
-      status: st,
-      flags,
-      note: rec?.note || '',
-      inspector: rec?.inspector || '',
-      inspectedAt: rec?.inspectedAt || '',
       photos: list.map((p) => ({ ...p, url: getPhotoObjectUrl(p) })),
     });
   }
@@ -784,7 +1153,7 @@ export async function localDownloadSinglePhoto(buildingId, aptNum, photoId, retu
   const idx = list.findIndex((p) => p.id === photoId);
   if (idx === -1) throw new Error('Фото не найдено');
   const photo = list[idx];
-  const filename = buildDownloadPhotoName(aptNum, photo, idx);
+  const filename = buildDownloadPhotoName(aptNum, photo, idx, buildingId);
   if (returnBlob) return { blob: photo.blob, filename };
   triggerBlobDownload(photo.blob, filename);
 }
@@ -796,7 +1165,7 @@ export async function localBuildApartmentZipBlob(buildingId, aptNum) {
   const used = new Set();
 
   detail.photos.forEach((p, idx) => {
-    let outName = buildDownloadPhotoName(aptNum, p, idx);
+    let outName = buildDownloadPhotoName(aptNum, p, idx, detail.building.id);
     while (used.has(outName)) {
       const ext = getExt(p);
       outName = `${outName.slice(0, -ext.length)}_${idx}${ext}`;
@@ -832,11 +1201,13 @@ export async function localBuildBuildingZipBlob(buildingId, opts = {}) {
       'Квартира',
       'Статус',
       'Особые отметки',
+      'Опечатана',
       'Проверяющий',
       'Файл',
       'Зона',
       'Категория',
       'Подпись',
+      'SHA-256',
       'Дата загрузки',
     ].join(';'),
   ];
@@ -844,28 +1215,18 @@ export async function localBuildBuildingZipBlob(buildingId, opts = {}) {
   for (let apt = b.from; apt <= b.to; apt++) {
     if (aptFilter && !aptFilter.has(apt)) continue;
     const k = aptKey(b.id, apt);
-    const rec = aptMap.get(k);
+    const rec = normalizeAptRecord(aptMap.get(k), b.id, apt);
     const list = photosByApt.get(k) || [];
-    const st = rec?.status || 'not_started';
-    const flags = Array.isArray(rec?.flags) ? rec.flags : [];
-    if (status && st !== status) continue;
-    if (flag && !flags.includes(flag)) continue;
+    if (status && rec.status !== status) continue;
+    if (flag && !rec.flags.includes(flag)) continue;
     if (onlyWithPhotos && list.length === 0 && !aptFilter && !flag && !status) continue;
 
-    const meta = {
-      apartmentNumber: apt,
-      status: st,
-      flags,
-      inspector: rec?.inspector || '',
-      inspectedAt: rec?.inspectedAt || '',
-      note: rec?.note || '',
-      photos: list,
-    };
+    const meta = { ...rec, photos: list };
     const aptFolder = `Корпус ${b.id}/Квартира ${String(apt).padStart(3, '0')}`;
     const used = new Set();
 
     list.forEach((p, idx) => {
-      let outName = buildDownloadPhotoName(apt, p, idx);
+      let outName = buildDownloadPhotoName(apt, p, idx, b.id);
       while (used.has(outName)) {
         const ext = getExt(p);
         outName = `${outName.slice(0, -ext.length)}_${idx}${ext}`;
@@ -878,12 +1239,14 @@ export async function localBuildBuildingZipBlob(buildingId, opts = {}) {
           b.name,
           apt,
           meta.status,
-          flagLabelsText(flags),
+          flagLabelsText(rec.flags),
+          rec.sealed ? 'Да' : 'Нет',
           meta.inspector,
           outName,
           p.room || 'Общее',
           p.tag || '',
           p.caption || '',
+          p.sha256 || '',
           new Date(p.createdAt).toLocaleString('ru-RU'),
         ]
           .map(csvEscape)
@@ -916,11 +1279,13 @@ export async function localBuildAllZipBlob(onlyWithPhotos = true) {
       'Квартира',
       'Статус',
       'Особые отметки',
+      'Опечатана',
       'Проверяющий',
       'Файл',
       'Зона',
       'Категория',
       'Подпись',
+      'SHA-256',
       'Дата загрузки',
     ].join(';'),
   ];
@@ -928,25 +1293,16 @@ export async function localBuildAllZipBlob(onlyWithPhotos = true) {
   for (const b of BUILDINGS) {
     for (let apt = b.from; apt <= b.to; apt++) {
       const k = aptKey(b.id, apt);
-      const rec = aptMap.get(k);
+      const rec = normalizeAptRecord(aptMap.get(k), b.id, apt);
       const list = photosByApt.get(k) || [];
-      const flags = Array.isArray(rec?.flags) ? rec.flags : [];
-      if (onlyWithPhotos && list.length === 0 && flags.length === 0) continue;
+      if (onlyWithPhotos && list.length === 0 && rec.flags.length === 0) continue;
 
-      const meta = {
-        apartmentNumber: apt,
-        status: rec?.status || 'not_started',
-        flags,
-        inspector: rec?.inspector || '',
-        inspectedAt: rec?.inspectedAt || '',
-        note: rec?.note || '',
-        photos: list,
-      };
+      const meta = { ...rec, photos: list };
       const aptFolder = `Корпус ${b.id}/Квартира ${String(apt).padStart(3, '0')}`;
       const used = new Set();
 
       list.forEach((p, idx) => {
-        let outName = buildDownloadPhotoName(apt, p, idx);
+        let outName = buildDownloadPhotoName(apt, p, idx, b.id);
         while (used.has(outName)) {
           const ext = getExt(p);
           outName = `${outName.slice(0, -ext.length)}_${idx}${ext}`;
@@ -959,12 +1315,14 @@ export async function localBuildAllZipBlob(onlyWithPhotos = true) {
             b.name,
             apt,
             meta.status,
-            flagLabelsText(flags),
+            flagLabelsText(rec.flags),
+            rec.sealed ? 'Да' : 'Нет',
             meta.inspector,
             outName,
             p.room || 'Общее',
             p.tag || '',
             p.caption || '',
+            p.sha256 || '',
             new Date(p.createdAt).toLocaleString('ru-RU'),
           ]
             .map(csvEscape)
@@ -989,7 +1347,7 @@ export async function localDownloadAllZip(onlyWithPhotos = true) {
   triggerBlobDownload(blob, filename);
 }
 
-export async function localExportBackupJson() {
+export async function localExportBackupPayload() {
   const db = await openDB();
   const tx = db.transaction([STORE_APTS, STORE_PHOTOS], 'readonly');
   const apartments = await reqToPromise(tx.objectStore(STORE_APTS).getAll());
@@ -1003,12 +1361,16 @@ export async function localExportBackupJson() {
     serializedPhotos.push({ ...rest, dataUrl });
   }
 
-  const payload = {
-    version: 2,
+  return {
+    version: 3,
     exportedAt: new Date().toISOString(),
     apartments,
     photos: serializedPhotos,
   };
+}
+
+export async function localExportBackupJson() {
+  const payload = await localExportBackupPayload();
   const jsonBlob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
   triggerBlobDownload(jsonBlob, `don_backup_${new Date().toISOString().slice(0, 10)}.json`);
 }
@@ -1037,13 +1399,121 @@ export async function localImportBackupJson(file) {
   return { apartmentsCount: payload.apartments.length, photosCount: preparedPhotos.length };
 }
 
+export async function localMergeBackupJson(file) {
+  const text = await file.text();
+  const payload = JSON.parse(text);
+  if (!payload || !Array.isArray(payload.apartments) || !Array.isArray(payload.photos)) {
+    throw new Error('Неверный формат файла резервной копии');
+  }
+
+  const preparedPhotos = [];
+  for (const p of payload.photos) {
+    const { dataUrl, ...rest } = p;
+    const blob = dataUrl ? await dataUrlToBlob(dataUrl) : null;
+    if (blob) preparedPhotos.push({ ...rest, blob });
+  }
+
+  const db = await openDB();
+  const tx = db.transaction([STORE_APTS, STORE_PHOTOS], 'readwrite');
+  const aptStore = tx.objectStore(STORE_APTS);
+  const photoStore = tx.objectStore(STORE_PHOTOS);
+  const existingApts = new Map((await reqToPromise(aptStore.getAll())).map((a) => [a.key, a]));
+  const existingPhotos = await reqToPromise(photoStore.getAll());
+  const existingPhotoIds = new Set(existingPhotos.map((p) => p.id));
+  const existingPhotoHashes = new Set(
+    existingPhotos.filter((p) => p.sha256).map((p) => `${p.aptKey}:${p.sha256}`)
+  );
+
+  let mergedApts = 0;
+  for (const incoming of payload.apartments) {
+    const cur = existingApts.get(incoming.key);
+    if (!cur) {
+      aptStore.put(incoming);
+      mergedApts++;
+      continue;
+    }
+    const mergedFlags = Array.from(new Set([...(cur.flags || []), ...(incoming.flags || [])]));
+    const mergedDoor = Array.from(
+      new Set([...(cur.doorDefectDetails || []), ...(incoming.doorDefectDetails || [])])
+    );
+    const mergedWin = Array.from(
+      new Set([...(cur.windowDetails || []), ...(incoming.windowDetails || [])])
+    );
+    const mergedChecklist = { ...(cur.checklist || {}), ...(incoming.checklist || {}) };
+    const mergedNote =
+      cur.note && incoming.note && cur.note !== incoming.note
+        ? `${cur.note} | ${incoming.note}`
+        : cur.note || incoming.note || '';
+    const commentsMap = new Map();
+    for (const c of [...(cur.comments || []), ...(incoming.comments || [])]) {
+      commentsMap.set(c.id, c);
+    }
+    const incomingNewer =
+      incoming.updatedAt && (!cur.updatedAt || incoming.updatedAt > cur.updatedAt);
+
+    aptStore.put({
+      ...(incomingNewer ? cur : incoming),
+      ...(incomingNewer ? incoming : cur),
+      flags: mergedFlags,
+      doorDefectDetails: mergedDoor,
+      windowDetails: mergedWin,
+      checklist: mergedChecklist,
+      note: mergedNote,
+      comments: Array.from(commentsMap.values()),
+      sealed: Boolean(cur.sealed || incoming.sealed),
+      favorite: Boolean(cur.favorite || incoming.favorite),
+    });
+    mergedApts++;
+  }
+
+  let addedPhotos = 0;
+  for (const p of preparedPhotos) {
+    const hashKey = p.sha256 ? `${p.aptKey}:${p.sha256}` : null;
+    if (existingPhotoIds.has(p.id) || (hashKey && existingPhotoHashes.has(hashKey))) {
+      continue;
+    }
+    photoStore.put(p);
+    addedPhotos++;
+  }
+
+  await txDone(tx);
+  return { apartmentsCount: mergedApts, photosCount: addedPhotos };
+}
+
 export async function localClearAllPhotos() {
   const db = await openDB();
-  const tx = db.transaction([STORE_PHOTOS], 'readwrite');
+  const tx = db.transaction([STORE_PHOTOS, STORE_TRASH], 'readwrite');
   tx.objectStore(STORE_PHOTOS).clear();
+  tx.objectStore(STORE_TRASH).clear();
   await txDone(tx);
   for (const url of objectUrlCache.values()) {
     URL.revokeObjectURL(url);
   }
   objectUrlCache.clear();
+}
+
+export async function localEnqueueOfflineOp(op) {
+  const db = await openDB();
+  const tx = db.transaction([STORE_QUEUE], 'readwrite');
+  tx.objectStore(STORE_QUEUE).put({
+    id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: new Date().toISOString(),
+    ...op,
+  });
+  await txDone(tx);
+}
+
+export async function localGetOfflineQueue() {
+  const db = await openDB();
+  const tx = db.transaction([STORE_QUEUE], 'readonly');
+  const list = await reqToPromise(tx.objectStore(STORE_QUEUE).getAll());
+  await txDone(tx);
+  return list.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+}
+
+export async function localRemoveOfflineOp(id) {
+  const db = await openDB();
+  const tx = db.transaction([STORE_QUEUE], 'readwrite');
+  tx.objectStore(STORE_QUEUE).delete(id);
+  await txDone(tx);
 }
