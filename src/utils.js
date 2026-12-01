@@ -56,6 +56,42 @@ export const SPECIAL_FLAGS = [
   },
 ];
 
+export const DOOR_DEFECT_DETAILS = [
+  'Замок / личинка',
+  'Перекос коробки',
+  'Царапина полотна',
+  'Нет доводчика',
+  'Сломана ручка',
+  'Нет уплотнителя',
+  'Порог / наличник',
+];
+
+export const WINDOW_DETAILS = [
+  'Отсутствует створка',
+  'Разбит стеклопакет',
+  'Нет фурнитуры / ручки',
+  'Продувание',
+  'Повреждена рама',
+  'Откос / подоконник',
+];
+
+export const STORAGE_MATERIALS = [
+  'Плитка / керамогранит',
+  'Гипсокартон / профиль',
+  'Сухие смеси / мешки',
+  'Инструмент / леса',
+  'Сантехника / трубы',
+  'Двери / окна',
+  'Личные вещи / мусор',
+];
+
+export const USER_ROLES = [
+  { id: 'admin', label: 'Администратор', desc: 'Полный доступ ко всем функциям и удалению' },
+  { id: 'inspector', label: 'Инспектор', desc: 'Осмотр, загрузка фото, отметки и экспорт' },
+  { id: 'contractor', label: 'Подрядчик', desc: 'Добавление фото «Стало» и комментариев' },
+  { id: 'viewer', label: 'Заказчик (только просмотр)', desc: 'Просмотр и выгрузка отчётов без правок' },
+];
+
 export const ROOM_OPTIONS = [
   'Общее',
   'Прихожая',
@@ -103,14 +139,30 @@ export const DEFAULT_CHECKLIST_ITEMS = [
 
 export const DEFAULT_SETTINGS = {
   projectTitle: 'Фотоотчётность по квартирам',
+  companyName: '',
+  contractNumber: '',
+  companyLogo: '',
   inspectorName: '',
+  userRole: 'admin',
   autoCompress: true,
   autoWatermark: false,
+  darkMode: false,
+  gloveMode: false,
+  customerDemoMode: false,
+  softDeleteMode: true,
+  structuredFilenames: true,
   pdfCols: 2,
   perFloor: 8,
   readOnlyMode: false,
   pinCode: '',
   apiBaseUrl: '',
+  cloudConfig: {
+    provider: 'none', // none | webdav | webhook
+    endpoint: '',
+    token: '',
+  },
+  backupReminderHours: 8,
+  lastBackupAt: '',
   customTags: DEFAULT_TAGS,
   quickCaptions: DEFAULT_QUICK_CAPTIONS,
   checklistItems: DEFAULT_CHECKLIST_ITEMS,
@@ -119,6 +171,21 @@ export const DEFAULT_SETTINGS = {
 const SETTINGS_KEY = 'don_app_settings_v2';
 const RECENT_KEY = 'don_recent_apts_v1';
 const LOG_KEY = 'don_activity_log_v1';
+const DEVICE_KEY = 'don_device_id_v1';
+const FLAG_HISTORY_KEY = 'don_flag_history_v1';
+
+export function getDeviceId() {
+  try {
+    let id = localStorage.getItem(DEVICE_KEY);
+    if (!id) {
+      id = `dev-${Math.random().toString(36).slice(2, 8)}`;
+      localStorage.setItem(DEVICE_KEY, id);
+    }
+    return id;
+  } catch {
+    return 'dev-local';
+  }
+}
 
 export function loadSettings() {
   try {
@@ -128,6 +195,10 @@ export function loadSettings() {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      cloudConfig: {
+        ...DEFAULT_SETTINGS.cloudConfig,
+        ...(parsed.cloudConfig || {}),
+      },
       customTags:
         Array.isArray(parsed.customTags) && parsed.customTags.length > 0
           ? parsed.customTags
@@ -148,6 +219,23 @@ export function loadSettings() {
 
 export function saveSettings(next) {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+}
+
+export function getPermissions(settings) {
+  const role = settings?.userRole || 'admin';
+  const readOnly = Boolean(settings?.readOnlyMode) || role === 'viewer';
+  const isContractor = !readOnly && role === 'contractor';
+  return {
+    role,
+    readOnly,
+    isContractor,
+    canEditMeta: !readOnly && !isContractor,
+    canUploadAny: !readOnly && !isContractor,
+    canUploadAfter: !readOnly,
+    canComment: !readOnly,
+    canDelete: !readOnly && !isContractor,
+    canWipe: !readOnly && role === 'admin',
+  };
 }
 
 export function loadRecentApartments() {
@@ -192,9 +280,11 @@ export function addActivityLog(action, detail = '') {
       action,
       detail,
       actor: settings.inspectorName || 'Пользователь',
+      role: settings.userRole || 'admin',
+      deviceId: getDeviceId(),
       ts: new Date().toISOString(),
     });
-    localStorage.setItem(LOG_KEY, JSON.stringify(list.slice(0, 200)));
+    localStorage.setItem(LOG_KEY, JSON.stringify(list.slice(0, 300)));
   } catch {
     // ignore quota errors
   }
@@ -202,6 +292,122 @@ export function addActivityLog(action, detail = '') {
 
 export function clearActivityLog() {
   localStorage.removeItem(LOG_KEY);
+}
+
+export function loadFlagHistory() {
+  try {
+    const raw = localStorage.getItem(FLAG_HISTORY_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordFlagSnapshot(buildings = []) {
+  try {
+    if (!buildings.length) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const totals = { door_defect: 0, no_window: 0, foreign_storage: 0, no_key: 0, done: 0, issues: 0 };
+    for (const b of buildings) {
+      const fc = b.stats?.flagCounts || {};
+      const sc = b.stats?.statusCounts || {};
+      totals.door_defect += fc.door_defect || 0;
+      totals.no_window += fc.no_window || 0;
+      totals.foreign_storage += fc.foreign_storage || 0;
+      totals.no_key += fc.no_key || 0;
+      totals.done += sc.done || 0;
+      totals.issues += sc.issues || 0;
+    }
+    const list = loadFlagHistory().filter((x) => x.date !== today);
+    list.push({ date: today, ...totals });
+    list.sort((a, b) => (a.date < b.date ? -1 : 1));
+    localStorage.setItem(FLAG_HISTORY_KEY, JSON.stringify(list.slice(-30)));
+  } catch {
+    // ignore
+  }
+}
+
+const CAPTION_SYNONYMS = [
+  [/\bдв\.?/gi, 'дверь'],
+  [/\bзам\.?/gi, 'замок'],
+  [/\bстп\.?/gi, 'стеклопакет'],
+  [/\bотк\.?/gi, 'откос'],
+  [/\bпод\.?/gi, 'подоконник'],
+  [/\bэл\.?/gi, 'электрика'],
+  [/\bсч\.?/gi, 'счётчик'],
+  [/\bкв\.?/gi, 'квартира'],
+  [/\bцар\.?/gi, 'царапина'],
+  [/\bтрещ\.?/gi, 'трещина'],
+  [/\bотсут\.?/gi, 'отсутствует'],
+];
+
+export function normalizeCaptionText(text = '') {
+  let out = String(text || '').trim();
+  for (const [regex, replacement] of CAPTION_SYNONYMS) {
+    out = out.replace(regex, replacement);
+  }
+  out = out.replace(/\s+/g, ' ');
+  if (out.length > 0) {
+    out = out.charAt(0).toUpperCase() + out.slice(1);
+  }
+  return out;
+}
+
+export function suggestFromCaption(text = '') {
+  const t = String(text || '').toLowerCase();
+  const flags = [];
+  let tag = null;
+  if (/двер|замок|ручк|личинк|доводчик|коробк|полотно/.test(t)) {
+    flags.push('door_defect');
+    tag = 'Дефект двери';
+  }
+  if (/окн|створк|стеклопакет|откос|подокон|рама|фурнитур/.test(t)) {
+    if (/нет\s*окн|отсут|разбит/.test(t)) flags.push('no_window');
+    if (!tag) tag = /отсут/.test(t) ? 'Отсутствие окна' : 'Окна / Двери';
+  }
+  if (/склад|плитк|гипсокартон|смес|материал|мешк|чуж/.test(t)) {
+    flags.push('foreign_storage');
+    if (!tag) tag = 'Чужой склад';
+  }
+  if (/ключ|закрыт|не\s*открыть|заперт/.test(t)) {
+    flags.push('no_key');
+    if (!tag) tag = 'Нет ключа';
+  }
+  if (!tag && /счётчик|счетчик|гвс|хвс|водомер/.test(t)) tag = 'Счётчики / Узлы';
+  if (!tag && /щит|розет|выключ|кабел|провод/.test(t)) tag = 'Электрика';
+  if (!tag && /унитаз|раковин|труб|стояк|теч|кран/.test(t)) tag = 'Сантехника';
+  if (!tag && /устранен|исправлен|готово/.test(t)) tag = 'Устранено';
+  return { flags, tag };
+}
+
+export function sanitizeFilenamePart(str) {
+  if (!str) return '';
+  return String(str)
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+    .replace(/\s+/g, '_')
+    .slice(0, 50);
+}
+
+export function buildStructuredFileName({
+  buildingId,
+  aptNumber,
+  index = 0,
+  tag = '',
+  caption = '',
+  createdAt = null,
+  ext = '.jpg',
+}) {
+  const num = String(index + 1).padStart(2, '0');
+  const aptStr = String(aptNumber).padStart(3, '0');
+  const tagPart = sanitizeFilenamePart(tag || 'Фото');
+  const capPart = sanitizeFilenamePart(caption);
+  const datePart = (createdAt ? new Date(createdAt) : new Date())
+    .toISOString()
+    .slice(0, 10)
+    .replace(/-/g, '');
+  const desc = capPart ? `${tagPart}_${capPart}` : tagPart;
+  return `К${buildingId}_Кв${aptStr}_${num}_${desc}_${datePart}${ext}`;
 }
 
 export function formatBytes(bytes) {

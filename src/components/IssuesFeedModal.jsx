@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, AlertTriangle, FileSpreadsheet, FolderOpen } from 'lucide-react';
+import { X, AlertTriangle, FileSpreadsheet, FolderOpen, KeyRound } from 'lucide-react';
 import { fetchIssuesFeed } from '../api.js';
 import { SPECIAL_FLAGS, STATUS_CONFIG } from '../utils.js';
 
@@ -63,6 +63,19 @@ export default function IssuesFeedModal({ onClose, onJumpToApartment }) {
     }
   };
 
+  const handleExportSecurityExcel = async () => {
+    if (!data) return;
+    setExporting(true);
+    try {
+      const { exportSecurityRegisterXlsx } = await import('../exporters.js');
+      await exportSecurityRegisterXlsx(data.flaggedApartments || []);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 p-4">
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col rounded-2xl bg-white shadow-2xl">
@@ -81,7 +94,17 @@ export default function IssuesFeedModal({ onClose, onJumpToApartment }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loading || exporting}
+              onClick={handleExportSecurityExcel}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              title="Отдельная таблица по «Нет ключа» и «Чужой склад»"
+            >
+              <KeyRound className="h-4 w-4" />
+              Ведомость СБ / ключницы
+            </button>
             <button
               type="button"
               disabled={loading || exporting}
@@ -186,6 +209,27 @@ export default function IssuesFeedModal({ onClose, onJumpToApartment }) {
                                 );
                               })}
                             </div>
+                          )}
+                          {apt.doorDefectDetails?.length > 0 && (
+                            <p className="mt-1 text-[11px] text-rose-700">
+                              Дверь: {apt.doorDefectDetails.join(', ')}
+                            </p>
+                          )}
+                          {apt.windowDetails?.length > 0 && (
+                            <p className="mt-0.5 text-[11px] text-orange-700">
+                              Окно: {apt.windowDetails.join(', ')}
+                            </p>
+                          )}
+                          {apt.storageInfo?.material && (
+                            <p className="mt-0.5 text-[11px] text-purple-700">
+                              Склад: {apt.storageInfo.material}
+                              {apt.storageInfo.owner ? ` (${apt.storageInfo.owner})` : ''}
+                            </p>
+                          )}
+                          {apt.keyInfo?.holder && (
+                            <p className="mt-0.5 text-[11px] text-slate-700">
+                              Ключ у: {apt.keyInfo.holder}
+                            </p>
                           )}
                           {apt.note && (
                             <p className="mt-1.5 line-clamp-2 text-xs text-slate-600">{apt.note}</p>

@@ -69,7 +69,10 @@ export async function compressImageFile(file, { maxDim = 1600, quality = 0.82 } 
   }
 }
 
-export async function applyWatermarkToFile(source, { buildingName, aptNumber, caption, dateStr }) {
+export async function applyWatermarkToFile(
+  source,
+  { buildingName, aptNumber, caption, dateStr, frameId, gpsLat, gpsLon }
+) {
   const blob = await blobFromSource(source);
   const url = URL.createObjectURL(blob);
   try {
@@ -82,15 +85,21 @@ export async function applyWatermarkToFile(source, { buildingName, aptNumber, ca
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, 0, 0, w, h);
 
-    const fontSize = Math.max(16, Math.round(Math.min(w, h) * 0.028));
+    const fontSize = Math.max(15, Math.round(Math.min(w, h) * 0.026));
     const lineHeight = Math.round(fontSize * 1.35);
     const pad = Math.round(fontSize * 0.8);
 
+    const idPart = frameId ? ` · #${String(frameId).slice(-6)}` : '';
+    const gpsPart =
+      typeof gpsLat === 'number' && typeof gpsLon === 'number'
+        ? ` · GPS: ${gpsLat}, ${gpsLon}`
+        : '';
+
     const lines = [
-      `${buildingName || ''} · Кв. №${aptNumber} · ${dateStr || new Date().toLocaleString('ru-RU')}`,
+      `${buildingName || ''} · Кв. №${aptNumber} · ${dateStr || new Date().toLocaleString('ru-RU')}${idPart}${gpsPart}`,
     ];
     if (caption && caption.trim()) {
-      lines.push(caption.trim().slice(0, 70));
+      lines.push(caption.trim().slice(0, 75));
     }
 
     ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
@@ -100,7 +109,7 @@ export async function applyWatermarkToFile(source, { buildingName, aptNumber, ca
     const x = pad;
     const y = h - boxH - pad;
 
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
     ctx.beginPath();
     if (ctx.roundRect) {
       ctx.roundRect(x, y, boxW, boxH, 10);
@@ -118,6 +127,29 @@ export async function applyWatermarkToFile(source, { buildingName, aptNumber, ca
     const origName = source instanceof File ? source.name : 'photo.jpg';
     const baseName = origName.replace(/\.[^.]+$/, '');
     return new File([outBlob], `${baseName}.jpg`, { type: 'image/jpeg' });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function cropImageFile(source, { x, y, width, height }) {
+  const blob = await blobFromSource(source);
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await loadImageElement(url);
+    const sx = Math.max(0, Math.round(x));
+    const sy = Math.max(0, Math.round(y));
+    const sw = Math.max(10, Math.min(img.naturalWidth - sx, Math.round(width)));
+    const sh = Math.max(10, Math.min(img.naturalHeight - sy, Math.round(height)));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = sw;
+    canvas.height = sh;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+    const outBlob = await canvasToBlob(canvas, 'image/jpeg', 0.9);
+    return new File([outBlob], 'cropped.jpg', { type: 'image/jpeg' });
   } finally {
     URL.revokeObjectURL(url);
   }

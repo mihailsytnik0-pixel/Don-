@@ -4,13 +4,17 @@ import {
   fetchBuildingApartments,
   fetchApartmentDetail,
   fetchBuildingReportData,
+  getOfflineQueueCount,
   replacePhotoImage,
+  syncOfflineQueue,
+  updateApartment,
 } from './api.js';
 import {
   addActivityLog,
   loadRecentApartments,
   loadSettings,
   pushRecentApartment,
+  recordFlagSnapshot,
   saveSettings,
 } from './utils.js';
 import BuildingOverview from './components/BuildingOverview.jsx';
@@ -21,6 +25,7 @@ import PrintReportModal from './components/PrintReportModal.jsx';
 import PhotoAnnotatorModal from './components/PhotoAnnotatorModal.jsx';
 import GlobalSearchModal from './components/GlobalSearchModal.jsx';
 import IssuesFeedModal from './components/IssuesFeedModal.jsx';
+import AnalyticsModal from './components/AnalyticsModal.jsx';
 import QrCodeModal from './components/QrCodeModal.jsx';
 import SettingsBackupModal from './components/SettingsBackupModal.jsx';
 
@@ -41,6 +46,13 @@ function writeHash(bId, kv) {
   window.history.replaceState(null, '', `#${params.toString()}`);
 }
 
+function resolveBuildingByApt(aptNum) {
+  if (aptNum >= 1 && aptNum <= 224) return 1;
+  if (aptNum >= 225 && aptNum <= 397) return 2;
+  if (aptNum >= 398 && aptNum <= 614) return 3;
+  return null;
+}
+
 export default function App() {
   const initial = parseHash();
   const [settings, setSettings] = useState(() => loadSettings());
@@ -50,6 +62,7 @@ export default function App() {
   const [statuses, setStatuses] = useState([]);
   const [tags, setTags] = useState([]);
   const [storageMode, setStorageMode] = useState('server');
+  const [offlineQueueCount, setOfflineQueueCount] = useState(0);
 
   const [activeBuildingId, setActiveBuildingId] = useState(initial.bId);
   const [activeAptNum, setActiveAptNum] = useState(initial.kv);
@@ -65,9 +78,47 @@ export default function App() {
   const [printReport, setPrintReport] = useState(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showIssues, setShowIssues] = useState(false);
-  const [showQr, setShowQr] = useState(null); // { initialApt }
+  const [showAnalytics, setShowAnalytics] = useState(false);
+  const [showQr, setShowQr] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState(null);
+
+  // Sync Dark Mode (#4) & Glove Mode (#3) classes to <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', Boolean(settings.darkMode));
+    root.classList.toggle('glove-mode', Boolean(settings.gloveMode));
+  }, [settings.darkMode, settings.gloveMode]);
+
+  const refreshQueueCount = useCallback(async () => {
+    try {
+      const cnt = await getOfflineQueueCount();
+      setOfflineQueueCount(cnt);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleSyncOfflineQueue = useCallback(async () => {
+    try {
+      const res = await syncOfflineQueue();
+      setOfflineQueueCount(res.remaining);
+      if (res.synced > 0) {
+        addActivityLog('Автосинхронизация офлайн-очереди', `Отправлено: ${res.synced}`);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshQueueCount();
+    const onOnline = () => {
+      handleSyncOfflineQueue();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [refreshQueueCount, handleSyncOfflineQueue]);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -76,6 +127,7 @@ export default function App() {
       setStatuses(data.statuses || []);
       setTags(data.tags || []);
       if (data.storageMode) setStorageMode(data.storageMode);
+      if (data.buildings?.length) recordFlagSnapshot(data.buildings);
     } catch (err) {
       setError(err.message);
     }
@@ -130,6 +182,10 @@ export default function App() {
     setSettings(next);
   };
 
+  const handleToggleDarkMode = () => {
+    handleSaveSettings({ ...settings, darkMode: !settings.darkMode });
+  };
+
   const handleUnlockReadOnly = () => {
     if (settings.pinCode) {
       const entered = window.prompt('Введите PIN-код для включения редактирования:');
@@ -175,7 +231,74 @@ export default function App() {
       loadOverview(),
       loadBuilding(activeBuildingId),
       activeAptNum !== null ? loadApartment(activeBuildingId, activeAptNum) : Promise.resolve(),
+      refreshQueueCount(),
     ]);
+  };
+
+  // Voice navigation command router (#2)
+  const handleVoiceCommand = async (rawText) => {
+    const cmd = rawText.toLowerCase();
+    const numMatch = cmd.match(/(\d{1,3})/);
+    if ((cmd.includes('откр') || cmd.includes('квартир')) && numMatch) {
+      const num = Number(numMatch[1]);
+      const bId = resolveBuildingByApt(num);
+      if (bId) handleJumpToApartment(bId, num);
+      return;
+    }
+    if (cmd.includes('следующ') && apartmentDetail) {
+      if (apartmentDetail.apartmentNumber < apartmentDetail.building.to) {
+        handleOpenApartment(apartmentDetail.apartmentNumber + 1);
+      }
+      return;
+    }
+    if (cmd.includes('предыдущ') && apartmentDetail) {
+      if (apartmentDetail.apartmentNumber > apartmentDetail.building.from) {
+        handleOpenApartment(apartmentDetail.apartmentNumber - 1);
+      }
+      return;
+    }
+    if (cmd.includes('назад') || cmd.includes('все квартиры')) {
+      handleBackToGrid();
+      return;
+    }
+    if (cmd.includes('тёмн') || cmd.includes('темн') || cmd.includes('светл')) {
+      handleToggleDarkMode();
+      return;
+    }
+    if (cmd.includes('аналитик')) {
+      setShowAnalytics(true);
+      return;
+    }
+    if (cmd.includes('поиск')) {
+      setShowSearch(true);
+      return;
+    }
+    if (cmd.includes('сводк') || cmd.includes('дефект')) {
+      if (apartmentDetail && cmd.includes('двер')) {
+        const next = Array.from(new Set([...(apartmentDetail.flags || []), 'door_defect']));
+        await updateApartment(apartmentDetail.building.id, apartmentDetail.apartmentNumber, {
+          flags: next,
+        });
+        await handleRefreshAll();
+      } else {
+        setShowIssues(true);
+      }
+      return;
+    }
+    if (apartmentDetail) {
+      let flag = null;
+      if (cmd.includes('ключ')) flag = 'no_key';
+      else if (cmd.includes('окн')) flag = 'no_window';
+      else if (cmd.includes('склад')) flag = 'foreign_storage';
+      else if (cmd.includes('двер')) flag = 'door_defect';
+      if (flag) {
+        const next = Array.from(new Set([...(apartmentDetail.flags || []), flag]));
+        await updateApartment(apartmentDetail.building.id, apartmentDetail.apartmentNumber, {
+          flags: next,
+        });
+        await handleRefreshAll();
+      }
+    }
   };
 
   const handleOpenBuildingPrintReport = async (opts = { onlyWithPhotos: true }) => {
@@ -207,6 +330,15 @@ export default function App() {
   const effectiveTags =
     settings.customTags && settings.customTags.length > 0 ? settings.customTags : tags;
 
+  const totalPhotosAll = buildings.reduce((acc, b) => acc + (b.stats?.totalPhotos || 0), 0);
+  const hoursSinceBackup = settings.lastBackupAt
+    ? (Date.now() - new Date(settings.lastBackupAt).getTime()) / 3600000
+    : 999;
+  const showBackupReminder =
+    totalPhotosAll > 0 &&
+    (settings.backupReminderHours || 0) > 0 &&
+    hoursSinceBackup >= settings.backupReminderHours;
+
   const isOverlayPrintActive = Boolean(printReport || showQr);
 
   return (
@@ -218,10 +350,19 @@ export default function App() {
           storageMode={storageMode}
           settings={settings}
           recentApartments={recentApartments}
+          offlineQueueCount={offlineQueueCount}
+          showBackupReminder={showBackupReminder}
+          onSyncOfflineQueue={async () => {
+            await handleSyncOfflineQueue();
+            await handleRefreshAll();
+          }}
+          onToggleDarkMode={handleToggleDarkMode}
+          onVoiceCommand={handleVoiceCommand}
           onSelectBuilding={handleSelectBuilding}
           onJumpToApartment={handleJumpToApartment}
           onOpenSearch={() => setShowSearch(true)}
           onOpenIssues={() => setShowIssues(true)}
+          onOpenAnalytics={() => setShowAnalytics(true)}
           onOpenQr={() => setShowQr({ initialApt: activeAptNum })}
           onOpenSettings={() => setShowSettings(true)}
           onUnlockReadOnly={handleUnlockReadOnly}
@@ -286,7 +427,7 @@ export default function App() {
           buildingId={apartmentDetail.building.id}
           aptNumber={apartmentDetail.apartmentNumber}
           tags={effectiveTags}
-          readOnly={Boolean(settings.readOnlyMode)}
+          readOnly={Boolean(settings.readOnlyMode || settings.userRole === 'viewer')}
           onClose={() => setLightboxPhoto(null)}
           onSelectPhoto={(photo) => setLightboxPhoto(photo)}
           onOpenAnnotator={(photo) => setAnnotatorPhoto(photo)}
@@ -319,6 +460,7 @@ export default function App() {
           title={printReport.title}
           subtitle={printReport.subtitle}
           projectTitle={settings.projectTitle}
+          settings={settings}
           defaultCols={settings.pdfCols}
           buildingName={printReport.buildingName}
           apartments={printReport.apartments}
@@ -337,6 +479,14 @@ export default function App() {
         <IssuesFeedModal
           onClose={() => setShowIssues(false)}
           onJumpToApartment={handleJumpToApartment}
+        />
+      )}
+
+      {showAnalytics && (
+        <AnalyticsModal
+          activeBuildingId={activeBuildingId}
+          settings={settings}
+          onClose={() => setShowAnalytics(false)}
         />
       )}
 

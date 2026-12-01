@@ -11,10 +11,16 @@ import {
   Share2,
   Lock,
   Clock,
+  BarChart3,
+  Moon,
+  Sun,
+  RefreshCw,
+  Eye,
 } from 'lucide-react';
 import { downloadAllZip, getAllZipBlob } from '../api.js';
 import { shareBlobOrFallback } from '../imageTools.js';
-import { SPECIAL_FLAGS, pluralizePhotos } from '../utils.js';
+import { SPECIAL_FLAGS, USER_ROLES, pluralizePhotos } from '../utils.js';
+import VoiceNavButton from './VoiceNavButton.jsx';
 
 export default function BuildingOverview({
   buildings,
@@ -22,10 +28,16 @@ export default function BuildingOverview({
   storageMode,
   settings,
   recentApartments,
+  offlineQueueCount,
+  showBackupReminder,
+  onSyncOfflineQueue,
+  onToggleDarkMode,
+  onVoiceCommand,
   onSelectBuilding,
   onJumpToApartment,
   onOpenSearch,
   onOpenIssues,
+  onOpenAnalytics,
   onOpenQr,
   onOpenSettings,
   onUnlockReadOnly,
@@ -83,8 +95,18 @@ export default function BuildingOverview({
     }
   };
 
+  const roleLabel = USER_ROLES.find((r) => r.id === settings.userRole)?.label;
+
   return (
     <header className="no-print border-b border-slate-200 bg-white">
+      {showBackupReminder && (
+        <div className="border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs font-medium text-amber-900">
+          Напоминание: давно не делалась резервная копия (JSON).{' '}
+          <button type="button" onClick={onOpenSettings} className="font-bold underline">
+            Сохранить бэкап сейчас
+          </button>
+        </div>
+      )}
       <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-3">
@@ -96,6 +118,17 @@ export default function BuildingOverview({
                 <h1 className="text-lg font-bold text-slate-900 sm:text-xl">
                   {settings.projectTitle || 'Фотоотчётность по квартирам'}
                 </h1>
+                {settings.userRole && settings.userRole !== 'admin' && (
+                  <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                    {roleLabel}
+                  </span>
+                )}
+                {settings.customerDemoMode && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
+                    <Eye className="h-3 w-3" />
+                    Демо заказчика
+                  </span>
+                )}
                 {settings.readOnlyMode && (
                   <button
                     type="button"
@@ -105,6 +138,17 @@ export default function BuildingOverview({
                   >
                     <Lock className="h-3 w-3" />
                     Только просмотр
+                  </button>
+                )}
+                {offlineQueueCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onSyncOfflineQueue}
+                    className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-200"
+                    title="Нажмите для отправки офлайн-очереди на сервер"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Очередь: {offlineQueueCount}
                   </button>
                 )}
               </div>
@@ -121,10 +165,21 @@ export default function BuildingOverview({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <VoiceNavButton onCommand={onVoiceCommand} />
+
+            <button
+              type="button"
+              onClick={onToggleDarkMode}
+              className="rounded-lg border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-50"
+              title={settings.darkMode ? 'Светлая тема' : 'Тёмная тема (для подвалов)'}
+            >
+              {settings.darkMode ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-slate-600" />}
+            </button>
+
             <button
               type="button"
               onClick={onOpenSearch}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:text-sm"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:text-sm"
             >
               <Search className="h-4 w-4 text-slate-500" />
               Поиск
@@ -132,11 +187,20 @@ export default function BuildingOverview({
 
             <button
               type="button"
+              onClick={onOpenAnalytics}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-xs font-medium text-indigo-800 hover:bg-indigo-100 sm:text-sm"
+            >
+              <BarChart3 className="h-4 w-4 text-indigo-600" />
+              <span className="hidden sm:inline">Аналитика</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onOpenIssues}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900 hover:bg-amber-100 sm:text-sm"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-900 hover:bg-amber-100 sm:text-sm"
             >
               <AlertTriangle className="h-4 w-4 text-amber-600" />
-              Отметки и дефекты
+              Дефекты
               {totalSpecialCount > 0 && (
                 <span className="rounded-full bg-amber-600 px-1.5 py-0.2 text-[11px] font-bold text-white">
                   {totalSpecialCount}
@@ -147,31 +211,31 @@ export default function BuildingOverview({
             <button
               type="button"
               onClick={onOpenQr}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:text-sm"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:text-sm"
               title="QR-коды квартир"
             >
               <QrCode className="h-4 w-4 text-slate-500" />
-              <span className="hidden sm:inline">QR-коды</span>
+              <span className="hidden md:inline">QR</span>
             </button>
 
             <button
               type="button"
               onClick={onOpenSettings}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:text-sm"
-              title="Настройки, память, бэкап и журнал"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:text-sm"
+              title="Настройки, роли, синхронизация, корзина и бэкап"
             >
               <Settings className="h-4 w-4 text-slate-500" />
-              <span className="hidden sm:inline">Настройки</span>
+              <span className="hidden md:inline">Настройки</span>
             </button>
 
             <button
               type="button"
               disabled={downloadingAll}
               onClick={handleDownloadAll}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:text-sm"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:text-sm"
             >
               <Download className="h-4 w-4 text-blue-600" />
-              {downloadingAll ? 'ZIP...' : 'Все (ZIP)'}
+              {downloadingAll ? 'ZIP...' : 'ZIP'}
             </button>
 
             <button

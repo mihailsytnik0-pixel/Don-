@@ -38,6 +38,8 @@ const FILTER_OPTIONS = [
   { id: 'in_progress', label: 'В работе' },
   { id: 'issues', label: 'Есть замечания' },
   { id: 'done', label: 'Готово' },
+  { id: 'sealed', label: 'Опечатано' },
+  { id: 'key_held', label: 'Ключ на руках' },
 ];
 
 export default function ApartmentGrid({
@@ -67,6 +69,8 @@ export default function ApartmentGrid({
       if (filter === 'favorite' && !apt.favorite) return false;
       if (filter === 'with_photos' && apt.photoCount === 0) return false;
       if (filter === 'empty' && apt.photoCount > 0) return false;
+      if (filter === 'sealed' && !apt.sealed) return false;
+      if (filter === 'key_held' && !apt.keyInfo?.holder) return false;
       if (
         (filter === 'in_progress' || filter === 'issues' || filter === 'done') &&
         apt.status !== filter
@@ -84,7 +88,9 @@ export default function ApartmentGrid({
         `кв ${numStr}`.includes(q) ||
         `кв.${numStr}`.includes(q) ||
         (apt.note && apt.note.toLowerCase().includes(q)) ||
-        (apt.inspector && apt.inspector.toLowerCase().includes(q))
+        (apt.inspector && apt.inspector.toLowerCase().includes(q)) ||
+        (apt.keyInfo?.holder && apt.keyInfo.holder.toLowerCase().includes(q)) ||
+        (apt.storageInfo?.owner && apt.storageInfo.owner.toLowerCase().includes(q))
       );
     });
   }, [apartments, filter, search]);
