@@ -4,12 +4,25 @@ import {
   fetchBuildingApartments,
   fetchApartmentDetail,
   fetchBuildingReportData,
+  replacePhotoImage,
 } from './api.js';
+import {
+  addActivityLog,
+  loadRecentApartments,
+  loadSettings,
+  pushRecentApartment,
+  saveSettings,
+} from './utils.js';
 import BuildingOverview from './components/BuildingOverview.jsx';
 import ApartmentGrid from './components/ApartmentGrid.jsx';
 import ApartmentDetail from './components/ApartmentDetail.jsx';
 import LightboxModal from './components/LightboxModal.jsx';
 import PrintReportModal from './components/PrintReportModal.jsx';
+import PhotoAnnotatorModal from './components/PhotoAnnotatorModal.jsx';
+import GlobalSearchModal from './components/GlobalSearchModal.jsx';
+import IssuesFeedModal from './components/IssuesFeedModal.jsx';
+import QrCodeModal from './components/QrCodeModal.jsx';
+import SettingsBackupModal from './components/SettingsBackupModal.jsx';
 
 function parseHash() {
   const hash = window.location.hash.replace(/^#/, '');
@@ -30,6 +43,9 @@ function writeHash(bId, kv) {
 
 export default function App() {
   const initial = parseHash();
+  const [settings, setSettings] = useState(() => loadSettings());
+  const [recentApartments, setRecentApartments] = useState(() => loadRecentApartments());
+
   const [buildings, setBuildings] = useState([]);
   const [statuses, setStatuses] = useState([]);
   const [tags, setTags] = useState([]);
@@ -45,7 +61,12 @@ export default function App() {
   const [loadingApartment, setLoadingApartment] = useState(false);
 
   const [lightboxPhoto, setLightboxPhoto] = useState(null);
+  const [annotatorPhoto, setAnnotatorPhoto] = useState(null);
   const [printReport, setPrintReport] = useState(null);
+  const [showSearch, setShowSearch] = useState(false);
+  const [showIssues, setShowIssues] = useState(false);
+  const [showQr, setShowQr] = useState(null); // { initialApt }
+  const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState(null);
 
   const loadOverview = useCallback(async () => {
@@ -81,6 +102,8 @@ export default function App() {
     try {
       const data = await fetchApartmentDetail(bId, aptNum);
       setApartmentDetail(data);
+      const updatedRecent = pushRecentApartment(bId, data.building.name, aptNum);
+      setRecentApartments(updatedRecent);
     } catch (err) {
       setError(err.message);
       setActiveAptNum(null);
@@ -102,6 +125,23 @@ export default function App() {
     loadApartment(activeBuildingId, activeAptNum);
   }, [activeBuildingId, activeAptNum, loadApartment]);
 
+  const handleSaveSettings = (next) => {
+    saveSettings(next);
+    setSettings(next);
+  };
+
+  const handleUnlockReadOnly = () => {
+    if (settings.pinCode) {
+      const entered = window.prompt('Введите PIN-код для включения редактирования:');
+      if (entered === null) return;
+      if (entered !== settings.pinCode) {
+        alert('Неверный PIN-код');
+        return;
+      }
+    }
+    handleSaveSettings({ ...settings, readOnlyMode: false });
+  };
+
   const handleSelectBuilding = (bId) => {
     setActiveBuildingId(bId);
     setActiveAptNum(null);
@@ -112,6 +152,13 @@ export default function App() {
   const handleOpenApartment = (aptNum) => {
     setActiveAptNum(aptNum);
     writeHash(activeBuildingId, aptNum);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleJumpToApartment = (bId, aptNum) => {
+    setActiveBuildingId(bId);
+    setActiveAptNum(aptNum);
+    writeHash(bId, aptNum);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -131,12 +178,12 @@ export default function App() {
     ]);
   };
 
-  const handleOpenBuildingPrintReport = async () => {
+  const handleOpenBuildingPrintReport = async (opts = { onlyWithPhotos: true }) => {
     try {
-      const data = await fetchBuildingReportData(activeBuildingId, true);
+      const data = await fetchBuildingReportData(activeBuildingId, opts);
       setPrintReport({
         title: `Фотоотчёт — ${data.building.name}`,
-        subtitle: `Квартиры ${data.building.from}–${data.building.to} (папки с фото)`,
+        subtitle: `Квартиры ${data.building.from}–${data.building.to}`,
         buildingName: data.building.name,
         apartments: data.apartments,
       });
@@ -157,15 +204,27 @@ export default function App() {
 
   const activeBuilding =
     buildings.find((b) => b.id === activeBuildingId) || buildingData?.building || null;
+  const effectiveTags =
+    settings.customTags && settings.customTags.length > 0 ? settings.customTags : tags;
+
+  const isOverlayPrintActive = Boolean(printReport || showQr);
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <div className={printReport ? 'no-print' : ''}>
+      <div className={isOverlayPrintActive ? 'no-print' : ''}>
         <BuildingOverview
           buildings={buildings}
           activeBuildingId={activeBuildingId}
           storageMode={storageMode}
+          settings={settings}
+          recentApartments={recentApartments}
           onSelectBuilding={handleSelectBuilding}
+          onJumpToApartment={handleJumpToApartment}
+          onOpenSearch={() => setShowSearch(true)}
+          onOpenIssues={() => setShowIssues(true)}
+          onOpenQr={() => setShowQr({ initialApt: activeAptNum })}
+          onOpenSettings={() => setShowSettings(true)}
+          onUnlockReadOnly={handleUnlockReadOnly}
         />
 
         <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
@@ -192,12 +251,15 @@ export default function App() {
                 apartment={apartmentDetail}
                 building={apartmentDetail.building}
                 statuses={statuses}
-                tags={tags}
+                tags={effectiveTags}
+                settings={settings}
                 onBack={handleBackToGrid}
                 onNavigateApartment={handleOpenApartment}
                 onRefresh={handleRefreshAll}
                 onOpenLightbox={(photo) => setLightboxPhoto(photo)}
+                onOpenAnnotator={(photo) => setAnnotatorPhoto(photo)}
                 onOpenApartmentPrintReport={handleOpenApartmentPrintReport}
+                onOpenQrForApt={() => setShowQr({ initialApt: apartmentDetail.apartmentNumber })}
               />
             ) : null
           ) : (
@@ -206,8 +268,10 @@ export default function App() {
               apartments={buildingData?.apartments || []}
               stats={buildingData?.stats}
               loading={loadingBuilding}
+              settings={settings}
               onOpenApartment={handleOpenApartment}
               onOpenBuildingPrintReport={handleOpenBuildingPrintReport}
+              onRefresh={handleRefreshAll}
             />
           )}
         </main>
@@ -221,10 +285,32 @@ export default function App() {
           }
           buildingId={apartmentDetail.building.id}
           aptNumber={apartmentDetail.apartmentNumber}
-          tags={tags}
+          tags={effectiveTags}
+          readOnly={Boolean(settings.readOnlyMode)}
           onClose={() => setLightboxPhoto(null)}
           onSelectPhoto={(photo) => setLightboxPhoto(photo)}
+          onOpenAnnotator={(photo) => setAnnotatorPhoto(photo)}
           onRefresh={handleRefreshAll}
+        />
+      )}
+
+      {annotatorPhoto && apartmentDetail && (
+        <PhotoAnnotatorModal
+          photo={annotatorPhoto}
+          onClose={() => setAnnotatorPhoto(null)}
+          onSaveFile={async (file) => {
+            await replacePhotoImage(
+              apartmentDetail.building.id,
+              apartmentDetail.apartmentNumber,
+              annotatorPhoto.id,
+              file
+            );
+            addActivityLog(
+              'Разметка дефекта на фото',
+              `${apartmentDetail.building.name}, Кв. №${apartmentDetail.apartmentNumber}`
+            );
+            await handleRefreshAll();
+          }}
         />
       )}
 
@@ -232,9 +318,42 @@ export default function App() {
         <PrintReportModal
           title={printReport.title}
           subtitle={printReport.subtitle}
+          projectTitle={settings.projectTitle}
+          defaultCols={settings.pdfCols}
           buildingName={printReport.buildingName}
           apartments={printReport.apartments}
           onClose={() => setPrintReport(null)}
+        />
+      )}
+
+      {showSearch && (
+        <GlobalSearchModal
+          onClose={() => setShowSearch(false)}
+          onJumpToApartment={handleJumpToApartment}
+        />
+      )}
+
+      {showIssues && (
+        <IssuesFeedModal
+          onClose={() => setShowIssues(false)}
+          onJumpToApartment={handleJumpToApartment}
+        />
+      )}
+
+      {showQr && activeBuilding && (
+        <QrCodeModal
+          building={activeBuilding}
+          initialApt={showQr.initialApt}
+          onClose={() => setShowQr(null)}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsBackupModal
+          settings={settings}
+          onSaveSettings={handleSaveSettings}
+          onRefreshAll={handleRefreshAll}
+          onClose={() => setShowSettings(false)}
         />
       )}
     </div>
