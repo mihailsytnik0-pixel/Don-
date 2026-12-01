@@ -11,7 +11,7 @@ import {
   Image as ImageIcon,
   MessageSquareText,
 } from 'lucide-react';
-import { getBuildingZipUrl } from '../api.js';
+import { downloadBuildingZip } from '../api.js';
 import { STATUS_CONFIG, pluralizeApartments, pluralizePhotos } from '../utils.js';
 
 const FILTER_OPTIONS = [
@@ -35,6 +35,18 @@ export default function ApartmentGrid({
   const [filter, setFilter] = useState('all');
   const [viewMode, setViewMode] = useState('grid');
   const [includeEmptyInZip, setIncludeEmptyInZip] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
+
+  const handleDownloadBuildingZip = async () => {
+    setDownloadingZip(true);
+    try {
+      await downloadBuildingZip(building.id, !includeEmptyInZip);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
 
   const filteredApartments = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -104,13 +116,15 @@ export default function ApartmentGrid({
               включая пустые папки
             </label>
 
-            <a
-              href={getBuildingZipUrl(building.id, !includeEmptyInZip)}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-blue-700"
+            <button
+              type="button"
+              disabled={downloadingZip}
+              onClick={handleDownloadBuildingZip}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
-              Выгрузить корпус (ZIP)
-            </a>
+              {downloadingZip ? 'Подготовка ZIP...' : 'Выгрузить корпус (ZIP)'}
+            </button>
 
             <button
               type="button"

@@ -22,8 +22,8 @@ import {
   updatePhoto,
   batchUpdateCaptions,
   deletePhoto,
-  getPhotoDownloadUrl,
-  getApartmentZipUrl,
+  downloadSinglePhoto,
+  downloadApartmentZip,
 } from '../api.js';
 import { STATUS_CONFIG, formatBytes, pluralizePhotos } from '../utils.js';
 
@@ -120,13 +120,14 @@ function PhotoCard({
           >
             <Maximize2 className="h-3.5 w-3.5" />
           </button>
-          <a
-            href={getPhotoDownloadUrl(buildingId, aptNumber, photo.id)}
+          <button
+            type="button"
+            onClick={() => downloadSinglePhoto(buildingId, aptNumber, photo.id)}
             className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900/70 text-white backdrop-blur-xs transition hover:bg-slate-900"
             title="Скачать фото с подписью в имени файла"
           >
             <Download className="h-3.5 w-3.5" />
-          </a>
+          </button>
           <button
             type="button"
             onClick={handleDelete}
@@ -412,13 +413,14 @@ export default function ApartmentDetail({
               </button>
             </div>
 
-            <a
-              href={getApartmentZipUrl(building.id, apartment.apartmentNumber)}
+            <button
+              type="button"
+              onClick={() => downloadApartmentZip(building.id, apartment.apartmentNumber)}
               className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-blue-700"
             >
               <Download className="h-4 w-4" />
               Выгрузить папку (ZIP)
-            </a>
+            </button>
 
             <button
               type="button"

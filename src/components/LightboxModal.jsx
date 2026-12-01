@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, ChevronLeft, ChevronRight, Download, Trash2, Check } from 'lucide-react';
-import { deletePhoto, getPhotoDownloadUrl, updatePhoto } from '../api.js';
+import { deletePhoto, downloadSinglePhoto, updatePhoto } from '../api.js';
 import { formatBytes } from '../utils.js';
 
 export default function LightboxModal({
@@ -174,13 +174,14 @@ export default function LightboxModal({
         </div>
 
         <div className="mt-6 flex items-center gap-2 border-t border-white/10 pt-4">
-          <a
-            href={getPhotoDownloadUrl(buildingId, aptNumber, currentPhoto.id)}
+          <button
+            type="button"
+            onClick={() => downloadSinglePhoto(buildingId, aptNumber, currentPhoto.id)}
             className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700"
           >
             <Download className="h-4 w-4" />
             Скачать
-          </a>
+          </button>
           <button
             type="button"
             onClick={handleDelete}
