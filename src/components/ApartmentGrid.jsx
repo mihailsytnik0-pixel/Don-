@@ -48,12 +48,16 @@ export default function ApartmentGrid({
   stats,
   loading,
   settings,
+  permissions,
+  initialFlagFilter = '',
   onOpenApartment,
   onOpenBuildingPrintReport,
   onRefresh,
 }) {
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState(
+    initialFlagFilter ? `flag:${initialFlagFilter}` : 'all'
+  );
   const [viewMode, setViewMode] = useState('grid'); // grid | list | chess
   const [includeEmptyInZip, setIncludeEmptyInZip] = useState(false);
   const [busyExport, setBusyExport] = useState(false);
@@ -304,7 +308,7 @@ export default function ApartmentGrid({
           </form>
 
           <div className="flex flex-wrap items-center gap-2">
-            {!settings?.readOnlyMode && (
+            {(permissions ? permissions.canEditMeta : !settings?.readOnlyMode) && (
               <button
                 type="button"
                 onClick={() => {

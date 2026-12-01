@@ -600,6 +600,7 @@ export default function ApartmentDetail({
   statuses,
   tags,
   settings,
+  permissions,
   onBack,
   onNavigateApartment,
   onRefresh,
@@ -608,7 +609,7 @@ export default function ApartmentDetail({
   onOpenApartmentPrintReport,
   onOpenQrForApt,
 }) {
-  const perms = getPermissions(settings);
+  const perms = permissions || getPermissions(settings);
   const demoMode = Boolean(settings?.customerDemoMode);
   const quickCaptions = settings?.quickCaptions || [];
   const checklistItems = settings?.checklistItems || [];
@@ -855,8 +856,11 @@ export default function ApartmentDetail({
         building.id,
         apartment.apartmentNumber,
         processed,
-        uploadTag,
-        { room: uploadRoom }
+        perms.isContractor ? 'Устранено' : uploadTag,
+        {
+          room: uploadRoom,
+          role: perms.isContractor ? 'after' : 'normal',
+        }
       );
       addActivityLog(
         res?.queuedOffline
@@ -874,7 +878,7 @@ export default function ApartmentDetail({
   };
 
   const handleUploadSubmit = async () => {
-    if (!perms.canUploadAny || stagedFiles.length === 0 || uploading) return;
+    if ((!perms.canUploadAny && !perms.canUploadAfter) || stagedFiles.length === 0 || uploading) return;
     const items = [...stagedFiles];
     setStagedFiles([]);
     setBulkUploadCaption('');
@@ -1662,8 +1666,13 @@ export default function ApartmentDetail({
       </div>
 
       {/* Upload Dropzone, Camera, Burst Mode, Video, Audio Memo, Flashlight */}
-      {perms.canUploadAny && (
+      {(perms.canUploadAny || perms.canUploadAfter) && (
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
+          {perms.isContractor && (
+            <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+              Режим подрядчика: все загружаемые вами фотографии автоматически помечаются как «Стало (Устранено)».
+            </div>
+          )}
           <div
             onDragOver={(e) => {
               e.preventDefault();

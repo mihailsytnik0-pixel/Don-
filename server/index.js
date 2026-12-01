@@ -46,6 +46,14 @@ import {
   buildApartmentCaptionsTxt,
   buildApartmentOfflineHtml,
 } from './storage.js';
+import {
+  appendChangeEvents,
+  clearChangeLog,
+  getOrCreateOwnerConfig,
+  readChangeLog,
+  setOwnerKey,
+  verifyOwnerKey,
+} from './changelog.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -140,16 +148,54 @@ function flagLabelsText(flags = []) {
 
 async function createApp() {
   await initializeStorageFolders();
+  await getOrCreateOwnerConfig();
 
   const app = express();
   app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, x-actor, x-role, x-device-id, x-owner-key'
+    );
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
   });
   app.use(express.json({ limit: '25mb' }));
+  app.use((req, res, next) => {
+    const decodeHeader = (val) => {
+      if (!val) return '';
+      try {
+        return decodeURIComponent(String(val));
+      } catch {
+        return String(val);
+      }
+    };
+    req.actorInfo = {
+      actor: decodeHeader(req.headers['x-actor']) || 'Пользователь',
+      role: decodeHeader(req.headers['x-role']) || 'admin',
+      deviceId: decodeHeader(req.headers['x-device-id']) || 'web',
+      ownerKey: decodeHeader(req.headers['x-owner-key']) || '',
+    };
+    next();
+  });
+
+  const requireOwner = async (req, res) => {
+    const ok = await verifyOwnerKey(req.actorInfo.ownerKey);
+    if (!ok) {
+      res.status(403).json({ error: 'Доступ разрешён только владельцу' });
+      return false;
+    }
+    return true;
+  };
+
+  const denyContractorOrViewer = (req, res) => {
+    if (req.actorInfo.role === 'contractor' || req.actorInfo.role === 'viewer') {
+      res.status(403).json({ error: 'Недостаточно прав для этого действия' });
+      return true;
+    }
+    return false;
+  };
 
   app.use('/media', express.static(STORAGE_DIR, { maxAge: '1h' }));
 
@@ -166,6 +212,60 @@ async function createApp() {
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
+  });
+
+  app.get('/api/owner-verify', async (req, res) => {
+    const ok = await verifyOwnerKey(req.actorInfo.ownerKey || req.query.key);
+    res.json({ valid: ok });
+  });
+
+  app.post('/api/owner-key', async (req, res) => {
+    try {
+      const { currentKey, newKey, ownerKey } = req.body || {};
+      const cfg = await getOrCreateOwnerConfig();
+      if (cfg.claimed && currentKey !== cfg.ownerKey && req.actorInfo.ownerKey !== cfg.ownerKey) {
+        return res.status(403).json({ error: 'Текущий ключ владельца неверный' });
+      }
+      const next = await setOwnerKey(newKey || ownerKey || cfg.ownerKey);
+      res.json({ ok: true, ownerKey: next.ownerKey });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/changelog', async (req, res) => {
+    if (!(await requireOwner(req, res))) return;
+    const rawEvents = await readChangeLog();
+    const limit = Number(req.query.limit) || 500;
+    const roleFilter = String(req.query.role || '').trim();
+    const actionFilter = String(req.query.action || '').trim();
+    const buildingFilter = String(req.query.buildingId || '').trim();
+
+    let normalized = rawEvents.map((e) => ({
+      ...e,
+      timestamp: e.timestamp || e.ts,
+      before: e.before ?? e.oldValue ?? '',
+      after: e.after ?? e.newValue ?? '',
+    }));
+
+    const contractorCount = normalized.filter((i) => i.role === 'contractor').length;
+    if (roleFilter) normalized = normalized.filter((i) => i.role === roleFilter);
+    if (actionFilter) normalized = normalized.filter((i) => i.action === actionFilter);
+    if (buildingFilter) {
+      normalized = normalized.filter((i) => String(i.buildingId) === buildingFilter);
+    }
+
+    res.json({
+      total: normalized.length,
+      contractorCount,
+      items: normalized.slice(0, limit),
+    });
+  });
+
+  app.post('/api/changelog/clear', async (req, res) => {
+    if (!(await requireOwner(req, res))) return;
+    await clearChangeLog();
+    res.json({ ok: true });
   });
 
   app.get('/api/search', async (req, res) => {
@@ -255,6 +355,7 @@ async function createApp() {
   });
 
   app.get('/api/trash', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const items = await listAllTrash();
       res.json({ items });
@@ -264,9 +365,22 @@ async function createApp() {
   });
 
   app.post('/api/trash/restore', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const { buildingId, apartmentNumber, photoId } = req.body || {};
       const meta = await restoreTrashedPhoto(buildingId, apartmentNumber, photoId);
+      await appendChangeEvents([
+        {
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber,
+          category: 'photo',
+          action: 'Восстановлено фото из корзины',
+          field: 'trash',
+          oldValue: photoId,
+          newValue: 'активно',
+        },
+      ]);
       res.json(meta);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -274,9 +388,22 @@ async function createApp() {
   });
 
   app.delete('/api/trash', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const { buildingId, apartmentNumber, photoId } = req.body || {};
       const meta = await purgeTrashedPhoto(buildingId, apartmentNumber, photoId);
+      await appendChangeEvents([
+        {
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber,
+          category: 'delete',
+          action: 'Удалено навсегда из корзины',
+          field: 'trash',
+          oldValue: photoId,
+          newValue: 'удалено',
+        },
+      ]);
       res.json(meta);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -313,9 +440,21 @@ async function createApp() {
   });
 
   app.post('/api/buildings/:buildingId/batch-update', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const { apartments = [], patch = {} } = req.body || {};
       const updated = await batchUpdateApartments(req.params.buildingId, apartments, patch);
+      await appendChangeEvents([
+        {
+          ...req.actorInfo,
+          buildingId: req.params.buildingId,
+          category: 'status',
+          action: `Массовое обновление (${updated.length} кв.)`,
+          field: 'batch',
+          oldValue: apartments.slice(0, 10).join(', '),
+          newValue: JSON.stringify(patch),
+        },
+      ]);
       res.json({ updatedCount: updated.length });
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -323,9 +462,22 @@ async function createApp() {
   });
 
   app.post('/api/buildings/:buildingId/copy-template', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const { fromApt, toApts = [] } = req.body || {};
       const result = await copyApartmentTemplate(req.params.buildingId, fromApt, toApts);
+      await appendChangeEvents([
+        {
+          ...req.actorInfo,
+          buildingId: req.params.buildingId,
+          apartmentNumber: fromApt,
+          category: 'meta',
+          action: `Копирование шаблона в ${result.copiedCount} кв.`,
+          field: 'template',
+          oldValue: `Кв. ${fromApt}`,
+          newValue: toApts.join(', '),
+        },
+      ]);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -406,9 +558,103 @@ async function createApp() {
   });
 
   app.patch('/api/buildings/:buildingId/apartments/:aptNum', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const { buildingId, aptNum } = req.params;
-      const updated = await updateApartmentInfo(buildingId, aptNum, req.body || {});
+      const before = await readApartmentMeta(buildingId, aptNum);
+      const patch = req.body || {};
+      const updated = await updateApartmentInfo(buildingId, aptNum, patch);
+
+      const events = [];
+      if (typeof patch.status === 'string' && patch.status !== before.status) {
+        events.push({
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'status',
+          action: 'Изменён статус',
+          field: 'status',
+          oldValue: before.status,
+          newValue: updated.status,
+        });
+      }
+      if (Array.isArray(patch.flags)) {
+        const prevStr = flagLabelsText(before.flags);
+        const nextStr = flagLabelsText(updated.flags);
+        if (prevStr !== nextStr) {
+          events.push({
+            ...req.actorInfo,
+            buildingId,
+            apartmentNumber: aptNum,
+            category: 'flag',
+            action: 'Изменены особые отметки',
+            field: 'flags',
+            oldValue: prevStr || 'нет',
+            newValue: nextStr || 'нет',
+          });
+        }
+      }
+      if (typeof patch.note === 'string' && patch.note !== before.note) {
+        events.push({
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'meta',
+          action: 'Изменено примечание',
+          field: 'note',
+          oldValue: before.note || '—',
+          newValue: updated.note || '—',
+        });
+      }
+      if (typeof patch.sealed === 'boolean' && patch.sealed !== Boolean(before.sealed)) {
+        events.push({
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'meta',
+          action: patch.sealed ? 'Дверь опечатана' : 'Пломба снята',
+          field: 'sealed',
+          oldValue: before.sealed ? 'Да' : 'Нет',
+          newValue: updated.sealed ? 'Да' : 'Нет',
+        });
+      }
+      if (patch.keyInfo && JSON.stringify(patch.keyInfo) !== JSON.stringify(before.keyInfo)) {
+        events.push({
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'meta',
+          action: 'Обновлён журнал ключа',
+          field: 'keyInfo',
+          oldValue: before.keyInfo?.holder || '—',
+          newValue: updated.keyInfo?.holder || '—',
+        });
+      }
+      if (patch.storageInfo && JSON.stringify(patch.storageInfo) !== JSON.stringify(before.storageInfo)) {
+        events.push({
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'meta',
+          action: 'Обновлён реестр склада',
+          field: 'storageInfo',
+          oldValue: before.storageInfo?.material || '—',
+          newValue: `${updated.storageInfo?.material || ''} (${updated.storageInfo?.owner || ''})`,
+        });
+      }
+      if (patch.signatures) {
+        events.push({
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'meta',
+          action: 'Подписан акт осмотра',
+          field: 'signatures',
+          oldValue: '',
+          newValue: 'Электронная подпись',
+        });
+      }
+      if (events.length > 0) await appendChangeEvents(events);
       res.json(updated);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -416,9 +662,24 @@ async function createApp() {
   });
 
   app.post('/api/buildings/:buildingId/apartments/:aptNum/comments', async (req, res) => {
+    if (req.actorInfo.role === 'viewer') {
+      return res.status(403).json({ error: 'Режим только просмотра' });
+    }
     try {
       const { buildingId, aptNum } = req.params;
       const meta = await addApartmentComment(buildingId, aptNum, req.body || {});
+      await appendChangeEvents([
+        {
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'comment',
+          action: 'Новое сообщение в чате',
+          field: 'comment',
+          oldValue: '',
+          newValue: req.body?.text || '',
+        },
+      ]);
       res.json(meta);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -426,12 +687,19 @@ async function createApp() {
   });
 
   app.post('/api/buildings/:buildingId/apartments/:aptNum/photos', (req, res) => {
+    if (req.actorInfo.role === 'viewer') {
+      return res.status(403).json({ error: 'Режим только просмотра' });
+    }
     upload.array('photos', 50)(req, res, async (uploadErr) => {
       if (uploadErr) {
         return res.status(400).json({ error: uploadErr.message });
       }
       try {
         const { buildingId, aptNum } = req.params;
+        const role = typeof req.body?.role === 'string' ? req.body.role : 'normal';
+        if (req.actorInfo.role === 'contractor' && role !== 'after') {
+          return res.status(403).json({ error: 'Подрядчик может загружать только фото «Стало» (исправлено)' });
+        }
         const files = req.files || [];
         if (files.length === 0) {
           return res.status(400).json({ error: 'Файлы не выбраны' });
@@ -444,7 +712,6 @@ async function createApp() {
         const caption = typeof req.body?.caption === 'string' ? req.body.caption : '';
         const tag = typeof req.body?.tag === 'string' ? req.body.tag : 'Общий вид';
         const room = typeof req.body?.room === 'string' ? req.body.room : 'Общее';
-        const role = typeof req.body?.role === 'string' ? req.body.role : 'normal';
         const pairId = typeof req.body?.pairId === 'string' && req.body.pairId ? req.body.pairId : null;
 
         let perFileCaptions = null;
@@ -482,6 +749,19 @@ async function createApp() {
           }
         }
 
+        await appendChangeEvents([
+          {
+            ...req.actorInfo,
+            buildingId,
+            apartmentNumber: aptNum,
+            category: 'photo',
+            action: role === 'after' ? `Добавлено фото «Стало» (${added.length})` : `Загружено файлов (${added.length})`,
+            field: 'photos',
+            oldValue: '',
+            newValue: `${tag}${perFileCaptions?.[0] ? `: ${perFileCaptions[0]}` : ''}`,
+          },
+        ]);
+
         const fresh = await readApartmentMeta(buildingId, aptNum);
         const folderName = `korpus-${Number(buildingId)}/kv-${String(Number(aptNum)).padStart(3, '0')}`;
         res.json({
@@ -502,12 +782,25 @@ async function createApp() {
   });
 
   app.put('/api/buildings/:buildingId/apartments/:aptNum/photos/:photoId/image', (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     upload.single('photo')(req, res, async (uploadErr) => {
       if (uploadErr) return res.status(400).json({ error: uploadErr.message });
       try {
         if (!req.file) return res.status(400).json({ error: 'Файл не передан' });
         const { buildingId, aptNum, photoId } = req.params;
         const updated = await replacePhotoFile(buildingId, aptNum, photoId, req.file);
+        await appendChangeEvents([
+          {
+            ...req.actorInfo,
+            buildingId,
+            apartmentNumber: aptNum,
+            category: 'photo',
+            action: 'Изображение изменено (поворот/штамп/разметка)',
+            field: photoId,
+            oldValue: '',
+            newValue: updated.filename,
+          },
+        ]);
         res.json(updated);
       } catch (err) {
         res.status(400).json({ error: err.message });
@@ -516,10 +809,23 @@ async function createApp() {
   });
 
   app.post('/api/buildings/:buildingId/apartments/:aptNum/photos/:photoId/copy', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const { buildingId, aptNum, photoId } = req.params;
       const targets = Array.isArray(req.body?.targets) ? req.body.targets : [];
       const result = await copyPhotoToApartments(buildingId, aptNum, photoId, targets);
+      await appendChangeEvents([
+        {
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'photo',
+          action: `Фото скопировано в ${result.copiedCount} кв.`,
+          field: photoId,
+          oldValue: `Кв. ${aptNum}`,
+          newValue: targets.join(', '),
+        },
+      ]);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -527,6 +833,7 @@ async function createApp() {
   });
 
   app.post('/api/buildings/:buildingId/apartments/:aptNum/photos/reorder', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const { buildingId, aptNum } = req.params;
       const orderedIds = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds : [];
@@ -538,9 +845,24 @@ async function createApp() {
   });
 
   app.patch('/api/buildings/:buildingId/apartments/:aptNum/photos/:photoId', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const { buildingId, aptNum, photoId } = req.params;
+      const beforeMeta = await readApartmentMeta(buildingId, aptNum);
+      const beforePhoto = beforeMeta.photos.find((p) => p.id === photoId);
       const updated = await updatePhotoMeta(buildingId, aptNum, photoId, req.body || {});
+      await appendChangeEvents([
+        {
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'meta',
+          action: 'Изменена подпись/тег фото',
+          field: 'caption',
+          oldValue: beforePhoto?.caption || '—',
+          newValue: `${updated.tag}: ${updated.caption || '—'}`,
+        },
+      ]);
       res.json(updated);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -548,10 +870,23 @@ async function createApp() {
   });
 
   app.post('/api/buildings/:buildingId/apartments/:aptNum/photos/batch-captions', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const { buildingId, aptNum } = req.params;
       const updates = Array.isArray(req.body?.updates) ? req.body.updates : [];
       const meta = await batchUpdateCaptions(buildingId, aptNum, updates);
+      await appendChangeEvents([
+        {
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'meta',
+          action: `Массовое обновление подписей (${updates.length})`,
+          field: 'captions',
+          oldValue: '',
+          newValue: updates[0]?.caption || '',
+        },
+      ]);
       res.json(meta);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -559,10 +894,23 @@ async function createApp() {
   });
 
   app.delete('/api/buildings/:buildingId/apartments/:aptNum/photos/:photoId', async (req, res) => {
+    if (denyContractorOrViewer(req, res)) return;
     try {
       const { buildingId, aptNum, photoId } = req.params;
       const softDelete = req.query.soft === 'true';
       const result = await deletePhoto(buildingId, aptNum, photoId, softDelete);
+      await appendChangeEvents([
+        {
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'delete',
+          action: softDelete ? 'Файл перемещён в корзину' : 'Файл удалён',
+          field: 'photos',
+          oldValue: result.removed?.caption || result.removed?.originalName || photoId,
+          newValue: softDelete ? 'корзина' : 'удалён',
+        },
+      ]);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });

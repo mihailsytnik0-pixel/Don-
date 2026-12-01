@@ -1,7 +1,12 @@
 import JSZip from 'jszip';
 import { blobToDataUrl, dataUrlToBlob } from './imageTools.js';
 import { computeFileSha256 } from './exifTools.js';
-import { buildStructuredFileName, loadSettings } from './utils.js';
+import {
+  buildStructuredFileName,
+  getDeviceId,
+  loadSettings,
+  resolveAccessState,
+} from './utils.js';
 
 export const BUILDINGS = [
   { id: 1, name: 'Корпус 1', shortName: '1 корпус', from: 1, to: 224 },
@@ -50,11 +55,56 @@ export const ROOM_OPTIONS = [
 ];
 
 const DB_NAME = 'don_photo_reporting_v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_APTS = 'apartments';
 const STORE_PHOTOS = 'photos';
 const STORE_TRASH = 'trash';
 const STORE_QUEUE = 'offlineQueue';
+const STORE_CHANGELOG = 'changelog';
+
+function getCurrentActorContext() {
+  const settings = loadSettings();
+  const acc = resolveAccessState(settings);
+  const role = acc.accessMode === 'contractor' ? 'contractor' : settings.userRole || 'admin';
+  const actor = settings.inspectorName || (role === 'contractor' ? 'Подрядчик' : 'Владелец');
+  return {
+    actor,
+    role,
+    deviceId: getDeviceId(),
+  };
+}
+
+function summarizeVal(v) {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'boolean') return v ? 'Да' : 'Нет';
+  if (Array.isArray(v)) return v.join(', ');
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+
+async function appendLocalChanges(entries) {
+  if (!entries || entries.length === 0) return;
+  try {
+    const ctx = getCurrentActorContext();
+    const db = await openDB();
+    const tx = db.transaction([STORE_CHANGELOG], 'readwrite');
+    const store = tx.objectStore(STORE_CHANGELOG);
+    const now = new Date().toISOString();
+    for (const e of entries) {
+      store.put({
+        id: `chg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        timestamp: now,
+        actor: e.actor || ctx.actor,
+        role: e.role || ctx.role,
+        deviceId: e.deviceId || ctx.deviceId,
+        ...e,
+      });
+    }
+    await txDone(tx);
+  } catch {
+    // ignore changelog failure
+  }
+}
 
 const objectUrlCache = new Map();
 
@@ -93,6 +143,10 @@ function openDB() {
       }
       if (!db.objectStoreNames.contains(STORE_QUEUE)) {
         db.createObjectStore(STORE_QUEUE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_CHANGELOG)) {
+        const cs = db.createObjectStore(STORE_CHANGELOG, { keyPath: 'id' });
+        cs.createIndex('timestamp', 'timestamp', { unique: false });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -505,6 +559,7 @@ export async function localUpdateApartment(buildingId, aptNum, patch) {
   const tx = db.transaction([STORE_APTS], 'readwrite');
   const store = tx.objectStore(STORE_APTS);
   const existing = normalizeAptRecord(await reqToPromise(store.get(k)), b.id, num);
+  const prevSnapshot = JSON.parse(JSON.stringify(existing));
 
   if (typeof patch.status === 'string') existing.status = patch.status;
   if (typeof patch.note === 'string') existing.note = patch.note;
@@ -535,6 +590,39 @@ export async function localUpdateApartment(buildingId, aptNum, patch) {
   existing.updatedAt = new Date().toISOString();
   store.put(existing);
   await txDone(tx);
+
+  const trackedFields = [
+    ['status', 'Статус'],
+    ['flags', 'Флаги'],
+    ['note', 'Заметка'],
+    ['inspector', 'Инспектор'],
+    ['sealed', 'Опечатано'],
+    ['windowSashes', 'Створки'],
+    ['doorDefectDetails', 'Дефекты двери'],
+    ['windowDetails', 'Дефекты окон'],
+    ['storageInfo', 'Склад'],
+    ['keyInfo', 'Ключи'],
+    ['meters', 'Счётчики'],
+    ['checklist', 'Чек-лист'],
+  ];
+  const diffs = [];
+  for (const [field, label] of trackedFields) {
+    if (patch[field] === undefined) continue;
+    const before = summarizeVal(prevSnapshot[field]);
+    const after = summarizeVal(existing[field]);
+    if (before !== after) {
+      diffs.push({
+        buildingId: b.id,
+        apartmentNumber: num,
+        action: 'update_meta',
+        field: label,
+        before,
+        after,
+      });
+    }
+  }
+  await appendLocalChanges(diffs);
+
   return existing;
 }
 
@@ -558,6 +646,18 @@ export async function localAddComment(buildingId, aptNum, { author, role, text }
   existing.updatedAt = comment.createdAt;
   store.put(existing);
   await txDone(tx);
+  await appendLocalChanges([
+    {
+      buildingId: b.id,
+      apartmentNumber: num,
+      action: 'comment',
+      field: 'Комментарий',
+      before: '',
+      after: comment.text,
+      actor: comment.author,
+      role: comment.role,
+    },
+  ]);
   return existing;
 }
 
@@ -567,12 +667,15 @@ export async function localBatchUpdateApartments(buildingId, aptNumbers, patch) 
   const tx = db.transaction([STORE_APTS], 'readwrite');
   const store = tx.objectStore(STORE_APTS);
   const now = new Date().toISOString();
+  const changes = [];
 
   for (const aptNum of aptNumbers) {
     const num = Number(aptNum);
     if (num < b.from || num > b.to) continue;
     const k = aptKey(b.id, num);
     const existing = normalizeAptRecord(await reqToPromise(store.get(k)), b.id, num);
+    const prevStatus = existing.status;
+    const prevFlags = [...existing.flags];
     if (typeof patch.status === 'string' && patch.status) existing.status = patch.status;
     if (typeof patch.addFlag === 'string' && patch.addFlag) {
       if (!existing.flags.includes(patch.addFlag)) existing.flags.push(patch.addFlag);
@@ -585,8 +688,15 @@ export async function localBatchUpdateApartments(buildingId, aptNumbers, patch) 
     }
     existing.updatedAt = now;
     store.put(existing);
+    if (prevStatus !== existing.status) {
+      changes.push({ buildingId: b.id, apartmentNumber: num, action: 'batch_update', field: 'Статус', before: prevStatus, after: existing.status });
+    }
+    if (prevFlags.join(',') !== existing.flags.join(',')) {
+      changes.push({ buildingId: b.id, apartmentNumber: num, action: 'batch_update', field: 'Флаги', before: prevFlags.join(', '), after: existing.flags.join(', ') });
+    }
   }
   await txDone(tx);
+  await appendLocalChanges(changes);
   return { updatedCount: aptNumbers.length };
 }
 
@@ -660,6 +770,17 @@ export async function localUploadPhotos(
   aptStore.put(existingApt);
   await txDone(tx);
 
+  await appendLocalChanges(
+    added.map((p) => ({
+      buildingId: b.id,
+      apartmentNumber: num,
+      action: 'upload_photo',
+      field: p.role === 'after' ? 'Фото «Стало»' : 'Фото',
+      before: '',
+      after: `${p.originalName}${p.caption ? ` (${p.caption})` : ''}`,
+    }))
+  );
+
   return { addedCount: added.length };
 }
 
@@ -669,6 +790,10 @@ export async function localUpdatePhoto(buildingId, aptNum, photoId, patch) {
   const store = tx.objectStore(STORE_PHOTOS);
   const photo = await reqToPromise(store.get(photoId));
   if (!photo) throw new Error('Фото не найдено');
+  const prevCaption = photo.caption;
+  const prevTag = photo.tag;
+  const prevRoom = photo.room;
+  const prevRole = photo.role;
   if (typeof patch.caption === 'string') photo.caption = patch.caption;
   if (typeof patch.tag === 'string') photo.tag = patch.tag;
   if (typeof patch.room === 'string') photo.room = patch.room;
@@ -677,6 +802,12 @@ export async function localUpdatePhoto(buildingId, aptNum, photoId, patch) {
   photo.updatedAt = new Date().toISOString();
   store.put(photo);
   await txDone(tx);
+  const diffs = [];
+  if (prevCaption !== photo.caption) diffs.push({ buildingId: Number(buildingId), apartmentNumber: Number(aptNum), action: 'update_photo', field: 'Подпись фото', before: prevCaption, after: photo.caption });
+  if (prevTag !== photo.tag) diffs.push({ buildingId: Number(buildingId), apartmentNumber: Number(aptNum), action: 'update_photo', field: 'Тег фото', before: prevTag, after: photo.tag });
+  if (prevRoom !== photo.room) diffs.push({ buildingId: Number(buildingId), apartmentNumber: Number(aptNum), action: 'update_photo', field: 'Комната фото', before: prevRoom, after: photo.room });
+  if (prevRole !== photo.role) diffs.push({ buildingId: Number(buildingId), apartmentNumber: Number(aptNum), action: 'update_photo', field: 'Тип фото', before: prevRole, after: photo.role });
+  await appendLocalChanges(diffs);
   return { ...photo, url: getPhotoObjectUrl(photo) };
 }
 
@@ -695,6 +826,16 @@ export async function localReplacePhotoFile(buildingId, aptNum, photoId, file) {
   store.put(photo);
   await txDone(tx);
   invalidatePhotoUrl(photoId);
+  await appendLocalChanges([
+    {
+      buildingId: Number(buildingId),
+      apartmentNumber: Number(aptNum),
+      action: 'annotate_photo',
+      field: 'Файл фото',
+      before: photo.originalName,
+      after: `${photo.originalName} (разметка/обновление)`,
+    },
+  ]);
   return { ...photo, url: getPhotoObjectUrl(photo) };
 }
 
@@ -813,6 +954,18 @@ export async function localDeletePhoto(buildingId, aptNum, photoId, softDelete =
   photoStore.delete(photoId);
   await txDone(tx);
   invalidatePhotoUrl(photoId);
+  if (existing) {
+    await appendLocalChanges([
+      {
+        buildingId: Number(buildingId),
+        apartmentNumber: Number(aptNum),
+        action: 'delete_photo',
+        field: softDelete ? 'Корзина' : 'Удаление фото',
+        before: existing.originalName,
+        after: softDelete ? 'Перемещено в корзину' : 'Удалено',
+      },
+    ]);
+  }
 }
 
 export async function localListTrash() {
@@ -839,6 +992,16 @@ export async function localRestoreTrashedPhoto(photoId) {
   photoStore.put(restored);
   trashStore.delete(photoId);
   await txDone(tx);
+  await appendLocalChanges([
+    {
+      buildingId: restored.buildingId,
+      apartmentNumber: restored.apartmentNumber,
+      action: 'restore_photo',
+      field: 'Восстановление фото',
+      before: 'Корзина',
+      after: restored.originalName,
+    },
+  ]);
 }
 
 export async function localPurgeTrashedPhoto(photoId) {
@@ -1517,3 +1680,160 @@ export async function localRemoveOfflineOp(id) {
   tx.objectStore(STORE_QUEUE).delete(id);
   await txDone(tx);
 }
+
+export async function localGetChangelog({ limit = 300, role = '', action = '', buildingId = '' } = {}) {
+  const db = await openDB();
+  const tx = db.transaction([STORE_CHANGELOG], 'readonly');
+  const all = await reqToPromise(tx.objectStore(STORE_CHANGELOG).getAll());
+  await txDone(tx);
+
+  let items = all.sort((a, b) => (a.timestamp > b.timestamp ? -1 : 1));
+  if (role) items = items.filter((i) => i.role === role);
+  if (action) items = items.filter((i) => i.action === action);
+  if (buildingId) items = items.filter((i) => String(i.buildingId) === String(buildingId));
+
+  const total = items.length;
+  const contractorCount = all.filter((i) => i.role === 'contractor').length;
+  return {
+    total,
+    contractorCount,
+    items: items.slice(0, limit),
+  };
+}
+
+export async function localClearChangelog() {
+  const db = await openDB();
+  const tx = db.transaction([STORE_CHANGELOG], 'readwrite');
+  tx.objectStore(STORE_CHANGELOG).clear();
+  await txDone(tx);
+  return { ok: true };
+}
+
+export async function localExportContractorPackage() {
+  const ctx = getCurrentActorContext();
+  const db = await openDB();
+  const tx = db.transaction([STORE_APTS, STORE_PHOTOS], 'readonly');
+  const allApts = await reqToPromise(tx.objectStore(STORE_APTS).getAll());
+  const allPhotos = await reqToPromise(tx.objectStore(STORE_PHOTOS).getAll());
+  await txDone(tx);
+
+  const afterPhotos = allPhotos.filter((p) => p.role === 'after');
+  const encodedPhotos = [];
+  for (const p of afterPhotos) {
+    const dataUrl = await blobToDataUrl(p.blob);
+    const { blob: _b, ...rest } = p;
+    encodedPhotos.push({ ...rest, dataUrl });
+  }
+
+  const contractorComments = [];
+  for (const a of allApts) {
+    for (const c of a.comments || []) {
+      if (c.role === 'contractor') {
+        contractorComments.push({
+          buildingId: a.buildingId,
+          apartmentNumber: a.apartmentNumber,
+          comment: c,
+        });
+      }
+    }
+  }
+
+  return new Blob(
+    [
+      JSON.stringify(
+        {
+          type: 'don_contractor_package_v1',
+          exportedAt: new Date().toISOString(),
+          actor: ctx.actor,
+          deviceId: ctx.deviceId,
+          photos: encodedPhotos,
+          comments: contractorComments,
+        },
+        null,
+        2
+      ),
+    ],
+    { type: 'application/json' }
+  );
+}
+
+export async function localImportContractorPackage(file) {
+  const text = await file.text();
+  const parsed = JSON.parse(text);
+  if (parsed.type !== 'don_contractor_package_v1') {
+    throw new Error('Ожидался файл пакета подрядчика (.json)');
+  }
+
+  const actor = parsed.actor || 'Подрядчик';
+  const deviceId = parsed.deviceId || 'ext-device';
+  const preparedPhotos = [];
+  for (const p of parsed.photos || []) {
+    const { dataUrl, ...rest } = p;
+    const blob = await dataUrlToBlob(dataUrl);
+    preparedPhotos.push({ ...rest, blob });
+  }
+
+  const db = await openDB();
+  const tx = db.transaction([STORE_APTS, STORE_PHOTOS], 'readwrite');
+  const aptStore = tx.objectStore(STORE_APTS);
+  const photoStore = tx.objectStore(STORE_PHOTOS);
+
+  const existingPhotos = await reqToPromise(photoStore.getAll());
+  const existingIds = new Set(existingPhotos.map((p) => p.id));
+  const existingHashes = new Set(
+    existingPhotos.filter((p) => p.sha256).map((p) => `${p.aptKey}:${p.sha256}`)
+  );
+
+  const changes = [];
+  let addedPhotos = 0;
+  for (const p of preparedPhotos) {
+    const hashKey = p.sha256 ? `${p.aptKey}:${p.sha256}` : null;
+    if (existingIds.has(p.id) || (hashKey && existingHashes.has(hashKey))) continue;
+    photoStore.put(p);
+    addedPhotos++;
+    changes.push({
+      buildingId: p.buildingId,
+      apartmentNumber: p.apartmentNumber,
+      action: 'upload_photo',
+      field: 'Фото «Стало» (от подрядчика)',
+      before: '',
+      after: `${p.originalName}${p.caption ? ` (${p.caption})` : ''}`,
+      actor,
+      role: 'contractor',
+      deviceId,
+    });
+  }
+
+  let addedComments = 0;
+  for (const entry of parsed.comments || []) {
+    const k = aptKey(entry.buildingId, entry.apartmentNumber);
+    const apt = normalizeAptRecord(
+      await reqToPromise(aptStore.get(k)),
+      entry.buildingId,
+      entry.apartmentNumber
+    );
+    const exists = (apt.comments || []).some((c) => c.id === entry.comment.id);
+    if (!exists) {
+      apt.comments = [...(apt.comments || []), entry.comment];
+      apt.updatedAt = new Date().toISOString();
+      aptStore.put(apt);
+      addedComments++;
+      changes.push({
+        buildingId: entry.buildingId,
+        apartmentNumber: entry.apartmentNumber,
+        action: 'comment',
+        field: 'Комментарий подрядчика',
+        before: '',
+        after: entry.comment.text,
+        actor: entry.comment.author || actor,
+        role: 'contractor',
+        deviceId,
+      });
+    }
+  }
+
+  await txDone(tx);
+  await appendLocalChanges(changes);
+  return { addedPhotos, addedComments, actor };
+}
+
