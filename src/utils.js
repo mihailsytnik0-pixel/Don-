@@ -254,6 +254,7 @@ export function resolveAccessState(settings) {
   const keyParam = params.get('k');
   const flagParam = params.get('flag') || '';
   const srvParam = params.get('srv') || '';
+  const demoParam = params.get('demo') === '1';
 
   if (srvParam && settings && srvParam !== settings.apiBaseUrl) {
     saveSettings({ ...settings, apiBaseUrl: srvParam });
@@ -267,10 +268,23 @@ export function resolveAccessState(settings) {
     // ignore
   }
 
+  if (accessParam === 'viewer' || accessParam === 'customer') {
+    const state = {
+      accessMode: 'viewer',
+      contractorFilter: { flag: flagParam },
+      customerDemo: demoParam,
+    };
+    try {
+      sessionStorage.setItem(ACCESS_SESSION_KEY, JSON.stringify(state));
+    } catch { /* ignore */ }
+    return state;
+  }
+
   if (accessParam === 'contractor') {
     const state = {
       accessMode: 'contractor',
       contractorFilter: { flag: flagParam },
+      customerDemo: false,
     };
     try {
       sessionStorage.setItem(ACCESS_SESSION_KEY, JSON.stringify(state));
@@ -286,13 +300,18 @@ export function resolveAccessState(settings) {
       if (keyParam && settings && keyParam !== settings.ownerKey && !settings.strictOwnerLink) {
         saveSettings({ ...settings, ownerKey: keyParam });
       }
-      const state = { accessMode: 'owner', contractorFilter: { flag: '' }, ownerKey: nextSettings?.ownerKey };
+      const state = {
+        accessMode: 'owner',
+        contractorFilter: { flag: '' },
+        customerDemo: false,
+        ownerKey: nextSettings?.ownerKey,
+      };
       try {
         sessionStorage.setItem(ACCESS_SESSION_KEY, JSON.stringify(state));
       } catch { /* ignore */ }
       return state;
     }
-    return { accessMode: 'contractor', contractorFilter: { flag: '' } };
+    return { accessMode: 'contractor', contractorFilter: { flag: '' }, customerDemo: false };
   }
 
   if (savedSession?.accessMode) {
@@ -300,19 +319,38 @@ export function resolveAccessState(settings) {
   }
 
   if (settings?.strictOwnerLink) {
-    return { accessMode: 'contractor', contractorFilter: { flag: '' } };
+    return { accessMode: 'contractor', contractorFilter: { flag: '' }, customerDemo: false };
   }
 
-  return { accessMode: 'owner', contractorFilter: { flag: '' } };
+  return { accessMode: 'owner', contractorFilter: { flag: '' }, customerDemo: false };
 }
 
 export function getPermissions(settings, accessState = null) {
   const acc = accessState || resolveAccessState(settings);
+  if (acc.accessMode === 'viewer') {
+    return {
+      role: 'viewer',
+      readOnly: true,
+      isContractor: false,
+      isViewer: true,
+      isOwner: false,
+      canTrackChanges: false,
+      canManageLinks: false,
+      canOpenSettings: false,
+      canEditMeta: false,
+      canUploadAny: false,
+      canUploadAfter: false,
+      canComment: false,
+      canDelete: false,
+      canWipe: false,
+    };
+  }
   if (acc.accessMode === 'contractor') {
     return {
       role: 'contractor',
       readOnly: false,
       isContractor: true,
+      isViewer: false,
       isOwner: false,
       canTrackChanges: false,
       canManageLinks: false,
@@ -328,15 +366,17 @@ export function getPermissions(settings, accessState = null) {
   const role = settings?.userRole || 'admin';
   const readOnly = Boolean(settings?.readOnlyMode) || role === 'viewer';
   const isContractor = !readOnly && role === 'contractor';
+  const isViewer = readOnly || role === 'viewer';
   const isOwner = !readOnly && role === 'admin';
   return {
     role,
     readOnly,
     isContractor,
+    isViewer,
     isOwner,
     canTrackChanges: isOwner,
     canManageLinks: isOwner,
-    canOpenSettings: !isContractor,
+    canOpenSettings: !isContractor && !acc.accessMode?.startsWith('viewer'),
     canEditMeta: !readOnly && !isContractor,
     canUploadAny: !readOnly && !isContractor,
     canUploadAfter: !readOnly,

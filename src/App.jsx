@@ -227,7 +227,7 @@ export default function App() {
   };
 
   const handleUnlockReadOnly = () => {
-    if (permissions.isContractor) return;
+    if (permissions.isContractor || permissions.isViewer) return;
     if (settings.pinCode) {
       const entered = window.prompt('Введите PIN-код для включения редактирования:');
       if (entered === null) return;
@@ -381,6 +381,10 @@ export default function App() {
     (settings.backupReminderHours || 0) > 0 &&
     hoursSinceBackup >= settings.backupReminderHours;
 
+  const effectiveSettings = accessState?.customerDemo
+    ? { ...settings, customerDemoMode: true }
+    : settings;
+
   const isOverlayPrintActive = Boolean(printReport || showQr);
 
   return (
@@ -390,7 +394,7 @@ export default function App() {
           buildings={buildings}
           activeBuildingId={activeBuildingId}
           storageMode={storageMode}
-          settings={settings}
+          settings={effectiveSettings}
           permissions={permissions}
           unreadChangesCount={unreadChangesCount}
           recentApartments={recentApartments}
@@ -447,7 +451,7 @@ export default function App() {
                 building={apartmentDetail.building}
                 statuses={statuses}
                 tags={effectiveTags}
-                settings={settings}
+                settings={effectiveSettings}
                 permissions={permissions}
                 onBack={handleBackToGrid}
                 onNavigateApartment={handleOpenApartment}
@@ -464,7 +468,7 @@ export default function App() {
               apartments={buildingData?.apartments || []}
               stats={buildingData?.stats}
               loading={loadingBuilding}
-              settings={settings}
+              settings={effectiveSettings}
               permissions={permissions}
               initialFlagFilter={accessState?.contractorFilter?.flag || ''}
               onOpenApartment={handleOpenApartment}
@@ -516,9 +520,9 @@ export default function App() {
         <PrintReportModal
           title={printReport.title}
           subtitle={printReport.subtitle}
-          projectTitle={settings.projectTitle}
-          settings={settings}
-          defaultCols={settings.pdfCols}
+          projectTitle={effectiveSettings.projectTitle}
+          settings={effectiveSettings}
+          defaultCols={effectiveSettings.pdfCols}
           buildingName={printReport.buildingName}
           apartments={printReport.apartments}
           onClose={() => setPrintReport(null)}
@@ -542,7 +546,7 @@ export default function App() {
       {showAnalytics && (
         <AnalyticsModal
           activeBuildingId={activeBuildingId}
-          settings={settings}
+          settings={effectiveSettings}
           onClose={() => setShowAnalytics(false)}
         />
       )}

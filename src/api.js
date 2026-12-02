@@ -55,8 +55,15 @@ function getBaseUrl() {
 function authHeaders(extra = {}) {
   const s = loadSettings();
   const acc = resolveAccessState(s);
-  const role = acc.accessMode === 'contractor' ? 'contractor' : s.userRole || 'admin';
-  const actor = s.inspectorName || (role === 'contractor' ? 'Подрядчик' : 'Владелец');
+  const role =
+    acc.accessMode === 'viewer'
+      ? 'viewer'
+      : acc.accessMode === 'contractor'
+        ? 'contractor'
+        : s.userRole || 'admin';
+  const actor =
+    s.inspectorName ||
+    (role === 'viewer' ? 'Заказчик' : role === 'contractor' ? 'Подрядчик' : 'Владелец');
   const headers = {
     'x-actor': encodeURIComponent(actor),
     'x-role': role,

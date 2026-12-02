@@ -780,7 +780,7 @@ export default function ApartmentDetail({
   };
 
   const addFilesToStage = async (fileList, autoUploadImmediate = false) => {
-    if (!perms.canUploadAny) return;
+    if (!perms.canUploadAny && !perms.canUploadAfter) return;
     const incoming = Array.from(fileList).filter(
       (f) => f.type.startsWith('image/') || f.type.startsWith('video/') || f.type.startsWith('audio/')
     );
@@ -886,7 +886,7 @@ export default function ApartmentDetail({
   };
 
   const handleToggleAudioMemo = async () => {
-    if (!perms.canUploadAny) return;
+    if (!perms.canUploadAny && !perms.canUploadAfter) return;
     if (recordingAudio && mediaRecRef.current) {
       mediaRecRef.current.stop();
       setRecordingAudio(false);
@@ -909,8 +909,8 @@ export default function ApartmentDetail({
           building.id,
           apartment.apartmentNumber,
           [{ file, caption: 'Голосовая заметка' }],
-          uploadTag,
-          { room: uploadRoom }
+          perms.isContractor ? 'Устранено' : uploadTag,
+          { room: uploadRoom, role: perms.isContractor ? 'after' : 'normal' }
         );
         addActivityLog('Записана аудиозаметка', `${building.name}, Кв. №${apartment.apartmentNumber}`);
         await onRefresh();
@@ -951,8 +951,8 @@ export default function ApartmentDetail({
     if (!perms.canComment || !commentText.trim()) return;
     try {
       await addApartmentComment(building.id, apartment.apartmentNumber, {
-        author: settings?.inspectorName || 'Пользователь',
-        role: settings?.userRole || 'inspector',
+        author: settings?.inspectorName || (perms.isContractor ? 'Подрядчик' : 'Пользователь'),
+        role: perms.role || settings?.userRole || 'inspector',
         text: commentText.trim(),
       });
       setCommentText('');

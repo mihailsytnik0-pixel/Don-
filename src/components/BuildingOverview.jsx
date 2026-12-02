@@ -105,6 +105,7 @@ export default function BuildingOverview({
 
   const roleLabel = USER_ROLES.find((r) => r.id === settings.userRole)?.label;
   const isContractor = Boolean(permissions?.isContractor);
+  const isViewer = Boolean(permissions?.isViewer);
   const isOwner = Boolean(permissions?.isOwner);
 
   const handleExportContractorReport = async () => {
@@ -117,6 +118,15 @@ export default function BuildingOverview({
 
   return (
     <header className="no-print border-b border-slate-200 bg-white">
+      {isViewer && (
+        <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-950 flex flex-wrap items-center justify-center gap-2">
+          <span className="inline-flex items-center gap-1.5 font-bold">
+            <Eye className="h-4 w-4 text-sky-700" />
+            Режим заказчика (только просмотр):
+          </span>
+          <span>доступен просмотр папок, фотоотчётов, аналитики и выгрузка PDF / Excel / Word / ZIP.</span>
+        </div>
+      )}
       {isContractor && (
         <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-950 flex flex-wrap items-center justify-center gap-2">
           <span className="inline-flex items-center gap-1.5 font-bold">
@@ -136,7 +146,7 @@ export default function BuildingOverview({
           )}
         </div>
       )}
-      {!isContractor && showBackupReminder && (
+      {!isContractor && !isViewer && showBackupReminder && (
         <div className="border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs font-medium text-amber-900">
           Напоминание: давно не делалась резервная копия (JSON).{' '}
           <button type="button" onClick={onOpenSettings} className="font-bold underline">
@@ -286,7 +296,7 @@ export default function BuildingOverview({
               <span className="hidden md:inline">QR</span>
             </button>
 
-            {!isContractor && (
+            {!isContractor && !isViewer && (
               <button
                 type="button"
                 onClick={onOpenSettings}
