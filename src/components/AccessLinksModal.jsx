@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
+  Eye,
   HardHat,
   KeyRound,
   Lock,
@@ -21,9 +22,10 @@ export default function AccessLinksModal({
   onClose,
 }) {
   const [contractorFlag, setContractorFlag] = useState('');
+  const [customerDemo, setCustomerDemo] = useState(false);
   const [includeServerUrl, setIncludeServerUrl] = useState(Boolean(settings.apiBaseUrl));
   const [copiedId, setCopiedId] = useState('');
-  const [qrFor, setQrFor] = useState('contractor'); // 'contractor' | 'owner'
+  const [qrFor, setQrFor] = useState('customer'); // 'customer' | 'contractor' | 'owner'
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [syncingKey, setSyncingKey] = useState(false);
@@ -33,6 +35,16 @@ export default function AccessLinksModal({
   }, []);
 
   const ownerKey = settings.ownerKey || '';
+
+  const customerUrl = useMemo(() => {
+    const params = new URLSearchParams();
+    params.set('access', 'viewer');
+    if (customerDemo) params.set('demo', '1');
+    if (includeServerUrl && settings.apiBaseUrl) {
+      params.set('srv', settings.apiBaseUrl.trim());
+    }
+    return `${basePageUrl}#${params.toString()}`;
+  }, [basePageUrl, customerDemo, includeServerUrl, settings.apiBaseUrl]);
 
   const contractorUrl = useMemo(() => {
     const params = new URLSearchParams();
@@ -55,7 +67,8 @@ export default function AccessLinksModal({
   }, [basePageUrl, ownerKey, includeServerUrl, settings.apiBaseUrl]);
 
   useEffect(() => {
-    const url = qrFor === 'owner' ? ownerUrl : contractorUrl;
+    const url =
+      qrFor === 'owner' ? ownerUrl : qrFor === 'contractor' ? contractorUrl : customerUrl;
     let active = true;
     QRCode.toDataURL(url, { width: 220, margin: 2 })
       .then((data) => {
@@ -67,7 +80,7 @@ export default function AccessLinksModal({
     return () => {
       active = false;
     };
-  }, [qrFor, contractorUrl, ownerUrl]);
+  }, [qrFor, customerUrl, contractorUrl, ownerUrl]);
 
   const copyText = async (id, text) => {
     try {
@@ -109,15 +122,15 @@ export default function AccessLinksModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-3">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <KeyRound className="w-5 h-5 text-blue-600" />
-              Две ссылки доступа: Подрядчик и Владелец
+              Ссылки доступа: Заказчик, Подрядчик и Владелец
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Раздельный доступ: подрядчики работают по ограниченной ссылке, а трекер всех изменений доступен только по ссылке владельца.
+              Три уровня доступа: Заказчик (только просмотр), Подрядчик (загрузка фото «Стало» и чат) и Владелец (полный контроль + трекер изменений).
             </p>
           </div>
           <button
@@ -135,14 +148,83 @@ export default function AccessLinksModal({
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Link 1: Contractor */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* Link 1: Customer (Read-Only) */}
+            <div className="rounded-2xl border-2 border-sky-200 bg-sky-50/40 dark:bg-sky-950/10 dark:border-sky-800/60 p-4 flex flex-col justify-between gap-3">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-sky-100 text-sky-900">
+                    <Eye className="w-3.5 h-3.5" />
+                    1. Для заказчика (просмотр)
+                  </span>
+                  <button
+                    onClick={() => setQrFor('customer')}
+                    className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded-lg border ${
+                      qrFor === 'customer'
+                        ? 'bg-sky-600 text-white border-sky-600'
+                        : 'bg-white text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    QR
+                  </button>
+                </div>
+
+                <ul className="text-xs text-slate-700 dark:text-slate-300 space-y-1 mb-3">
+                  <li>✅ Просмотр корпусов, квартир, фото «До/Стало» и аналитики</li>
+                  <li>✅ Выгрузка PDF / Word / Excel / ZIP отчётов</li>
+                  <li>⛔ Нельзя загружать фото, менять статусы, писать в чат или удалять</li>
+                  <li>⛔ Скрыты: Настройки, Корзина, Ссылки и Трекер изменений</li>
+                </ul>
+
+                <label className="flex items-start gap-2 rounded-xl border border-sky-200 bg-white p-2.5 text-xs cursor-pointer mb-2">
+                  <input
+                    type="checkbox"
+                    checked={customerDemo}
+                    onChange={(e) => setCustomerDemo(e.target.checked)}
+                    className="mt-0.5 rounded"
+                  />
+                  <span>
+                    <strong className="text-slate-800">Демо-режим заказчика</strong>
+                    <span className="text-[11px] text-slate-500 block">
+                      Скрыть внутренние примечания и служебные комментарии инспекторов
+                    </span>
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  readOnly
+                  value={customerUrl}
+                  onClick={(e) => e.target.select()}
+                  className="flex-1 rounded-lg border border-sky-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-700"
+                />
+                <button
+                  onClick={() => copyText('customer', customerUrl)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shrink-0"
+                >
+                  {copiedId === 'customer' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" /> Скопировано
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" /> Копировать
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Link 2: Contractor */}
             <div className="rounded-2xl border-2 border-amber-200 bg-amber-50/40 dark:bg-amber-950/10 dark:border-amber-800/60 p-4 flex flex-col justify-between gap-3">
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900">
                     <HardHat className="w-3.5 h-3.5" />
-                    1. Ссылка для подрядчика
+                    2. Для подрядчика
                   </span>
                   <button
                     onClick={() => setQrFor('contractor')}
@@ -161,7 +243,7 @@ export default function AccessLinksModal({
                   <li>✅ Видят квартиры, дефекты, фото «До» и карту корпуса</li>
                   <li>✅ Могут загружать фото устранения («Стало») и писать в чат</li>
                   <li>✅ Могут выгрузить отчёт «Стало» для отправки владельцу</li>
-                  <li>⛔ Скрыты: Трекер изменений, Настройки, Корзина, Удаление и смена статусов/флагов</li>
+                  <li>⛔ Скрыты: Трекер, Настройки, Корзина, Удаление и статусы/флаги</li>
                 </ul>
 
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -181,40 +263,38 @@ export default function AccessLinksModal({
                 </select>
               </div>
 
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    readOnly
-                    value={contractorUrl}
-                    onClick={(e) => e.target.select()}
-                    className="flex-1 rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-700"
-                  />
-                  <button
-                    onClick={() => copyText('contractor', contractorUrl)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0"
-                  >
-                    {copiedId === 'contractor' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" /> Скопировано
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" /> Копировать
-                      </>
-                    )}
-                  </button>
-                </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  readOnly
+                  value={contractorUrl}
+                  onClick={(e) => e.target.select()}
+                  className="flex-1 rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-700"
+                />
+                <button
+                  onClick={() => copyText('contractor', contractorUrl)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0"
+                >
+                  {copiedId === 'contractor' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" /> Скопировано
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" /> Копировать
+                    </>
+                  )}
+                </button>
               </div>
             </div>
 
-            {/* Link 2: Owner */}
+            {/* Link 3: Owner */}
             <div className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/40 dark:bg-indigo-950/10 dark:border-indigo-800/60 p-4 flex flex-col justify-between gap-3">
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-900">
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    2. Личная ссылка владельца
+                    3. Личная ссылка владельца
                   </span>
                   <button
                     onClick={() => setQrFor('owner')}
@@ -232,7 +312,7 @@ export default function AccessLinksModal({
                 <ul className="text-xs text-slate-700 dark:text-slate-300 space-y-1 mb-3">
                   <li>🔑 Полный доступ: редактирование, удаление, корзина, бэкапы и выгрузки</li>
                   <li>📊 Эксклюзивный «Трекер изменений» (кто, когда и что поменял: Было → Стало)</li>
-                  <li>🔒 Защищена уникальным ключом <span className="font-mono font-semibold">{ownerKey.slice(0, 8)}…</span></li>
+                  <li>🔒 Защищена ключом <span className="font-mono font-semibold">{ownerKey.slice(0, 8)}…</span></li>
                 </ul>
 
                 <label className="flex items-start gap-2 rounded-xl border border-indigo-200 bg-white p-2.5 text-xs cursor-pointer mb-2">
@@ -245,10 +325,10 @@ export default function AccessLinksModal({
                   <span>
                     <strong className="text-slate-800 flex items-center gap-1">
                       <Lock className="w-3 h-3 text-indigo-600" />
-                      Открывать обычный адрес без ключа как Подрядчик
+                      Базовый URL без ключа = Подрядчик
                     </strong>
                     <span className="text-[11px] text-slate-500 block">
-                      Если включить, вход по базовому URL без <code className="font-mono">?k=…</code> автоматически ограничивается правами подрядчика.
+                      Вход без <code className="font-mono">?k=…</code> автоматически ограничивается правами подрядчика.
                     </span>
                   </span>
                 </label>
@@ -313,13 +393,15 @@ export default function AccessLinksModal({
             )}
             <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
               <div className="font-bold text-sm text-slate-800 dark:text-slate-100">
-                QR-код: {qrFor === 'owner' ? 'Ссылка владельца' : 'Ссылка для подрядчика'}
+                QR-код:{' '}
+                {qrFor === 'owner'
+                  ? 'Ссылка владельца'
+                  : qrFor === 'contractor'
+                    ? 'Ссылка для подрядчика'
+                    : 'Ссылка для заказчика (только просмотр)'}
               </div>
               <p>
-                Отсканируйте камерой телефона, чтобы сразу открыть нужный режим. Подрядчику достаточно отправить первую ссылку в WhatsApp или Telegram — при открытии его интерфейс автоматически зафиксируется в режиме подрядчика.
-              </p>
-              <p className="text-[11px] text-slate-500">
-                Примечание: на статическом сайте (без общего сервера) изменения подрядчика сохраняются локально на его устройстве, а затем он нажимает «Отправить отчёт владельцу» и пересылает файл `.json`, который вы загружаете в «Трекере изменений». С общим сервером всё синхронизируется автоматически в реальном времени.
+                Отсканируйте камерой телефона или отправьте нужную ссылку в мессенджер: заказчик откроет только просмотр отчётов без возможности редактирования, подрядчик сможет загружать фото «Стало» и писать в чат, а владелец получит полный доступ и трекер изменений.
               </p>
             </div>
           </div>
