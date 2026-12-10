@@ -200,7 +200,7 @@ export const DEFAULT_SETTINGS = {
   softDeleteMode: true,
   structuredFilenames: true,
   pdfCols: 2,
-  perFloor: 8,
+  perFloor: 13,
   readOnlyMode: false,
   pinCode: '',
   apiBaseUrl: '',
@@ -621,3 +621,30 @@ export function pluralizeApartments(n) {
   if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} квартиры`;
   return `${n} квартир`;
 }
+
+export function getApartmentFloor(building, aptNumber) {
+  const from = Number(building?.from) || 398;
+  const startFloor = Number(building?.startFloor) || (from === 398 ? 3 : 1);
+  const perFloor = Number(building?.perFloor) || 13;
+  const idx = Math.max(0, Number(aptNumber) - from);
+  return startFloor + Math.floor(idx / perFloor);
+}
+
+export function getBuildingFloors(building) {
+  if (!building) return [];
+  const map = new Map();
+  for (let apt = Number(building.from); apt <= Number(building.to); apt++) {
+    const fl = getApartmentFloor(building, apt);
+    if (!map.has(fl)) map.set(fl, []);
+    map.get(fl).push(apt);
+  }
+  return Array.from(map.entries())
+    .sort((a, b) => b[0] - a[0])
+    .map(([floorNum, aptNumbers]) => ({
+      floorNum,
+      count: aptNumbers.length,
+      from: aptNumbers[0],
+      to: aptNumbers[aptNumbers.length - 1],
+    }));
+}
+

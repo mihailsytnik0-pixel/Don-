@@ -80,6 +80,7 @@ import {
   WINDOW_DETAILS,
   addActivityLog,
   formatBytes,
+  getApartmentFloor,
   getPermissions,
   normalizeCaptionText,
   pluralizePhotos,
@@ -1148,7 +1149,7 @@ export default function ApartmentDetail({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-xl font-bold text-slate-900">
-                    {building.name} · Кв. №{apartment.apartmentNumber}
+                    {building.name} · {getApartmentFloor(building, apartment.apartmentNumber)} эт. · Кв. №{apartment.apartmentNumber}
                   </h2>
                   <button
                     type="button"

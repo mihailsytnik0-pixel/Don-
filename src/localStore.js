@@ -9,7 +9,15 @@ import {
 } from './utils.js';
 
 export const BUILDINGS = [
-  { id: 3, name: 'Корпус 2.2', shortName: 'Корпус 2.2', from: 398, to: 614 },
+  {
+    id: 3,
+    name: 'Корпус 2.2',
+    shortName: 'Корпус 2.2',
+    from: 398,
+    to: 614,
+    startFloor: 3,
+    perFloor: 13,
+  },
 ];
 
 export const APARTMENT_STATUSES = [
@@ -1201,8 +1209,10 @@ export async function localGetAnalyticsData(perFloor = 8) {
         topDefectsMap.set(`Окно: ${wd}`, (topDefectsMap.get(`Окно: ${wd}`) || 0) + 1);
       }
 
+      const startFloor = Number(b.startFloor) || (b.from === 398 ? 3 : 1);
+      const pf = Number(b.perFloor) || Math.max(1, perFloor);
       const relIdx = apt - b.from;
-      const floor = Math.floor(relIdx / Math.max(1, perFloor)) + 1;
+      const floor = startFloor + Math.floor(relIdx / pf);
       const fKey = `${b.id}:${floor}`;
       if (!floorHeatmap[fKey]) {
         floorHeatmap[fKey] = {

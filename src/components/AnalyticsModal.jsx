@@ -296,17 +296,20 @@ export default function AnalyticsModal({ activeBuildingId, settings, onClose }) 
               {tab === 'heatmap' && (
                 <div className="space-y-4">
                   <p className="text-xs text-slate-500">
-                    Тепловая карта показывает концентрацию замечаний и особых отметок по этажам каждого корпуса (расчёт по {settings?.perFloor || 8} кв./этаж).
+                    Тепловая карта показывает концентрацию замечаний и особых отметок по этажам Корпуса 2.2 (3–18 эт. по 13 кв., 19 эт. — 9 кв.).
                   </p>
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                    {[1, 2, 3].map((bId) => {
+                  <div className="grid grid-cols-1 gap-4">
+                    {(buildingsStats.length ? buildingsStats : [{ id: 3, name: 'Корпус 2.2' }]).map((b) => {
+                      const bId = b.id || b.buildingId || 3;
                       const floors = (data?.heatmap || [])
                         .filter((h) => h.buildingId === bId)
-                        .sort((a, b) => b.floor - a.floor);
+                        .sort((a, bFloor) => bFloor.floor - a.floor);
                       return (
-                        <div key={bId} className="rounded-xl border border-slate-200 p-3">
-                          <h4 className="mb-2 text-sm font-bold text-slate-900">Корпус {bId}</h4>
-                          <div className="space-y-1">
+                        <div key={bId} className="rounded-xl border border-slate-200 p-4">
+                          <h4 className="mb-3 text-sm font-bold text-slate-900">
+                            {b.name || 'Корпус 2.2'}
+                          </h4>
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
                             {floors.map((f) => {
                               const risk = f.issues + f.flagged;
                               const colorClass =
@@ -320,9 +323,11 @@ export default function AnalyticsModal({ activeBuildingId, settings, onClose }) 
                               return (
                                 <div
                                   key={f.floor}
-                                  className={`flex items-center justify-between rounded-lg border px-2.5 py-1 text-xs ${colorClass}`}
+                                  className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs ${colorClass}`}
                                 >
-                                  <span className="font-semibold">{f.floor} эт.</span>
+                                  <span className="font-semibold">
+                                    {f.floor} эт. ({f.total} кв.)
+                                  </span>
                                   <span>
                                     Зам/флаг: <strong>{risk}</strong> · Готово: {f.done}/{f.total}
                                   </span>
@@ -403,7 +408,7 @@ export default function AnalyticsModal({ activeBuildingId, settings, onClose }) 
                       Пакет индивидуальных актов Word (.zip)
                     </h4>
                     <p className="text-xs text-slate-500">
-                      Генерирует отдельный файл .docx с фото, подписями и логотипом на каждую квартиру Корпуса {activeBuildingId}.
+                      Генерирует отдельный файл .docx с фото, подписями и логотипом на каждую квартиру Корпуса 2.2.
                     </p>
                     <button
                       type="button"

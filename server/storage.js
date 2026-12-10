@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { BUILDINGS, SPECIAL_FLAGS, STORAGE_DIR, getBuilding, isValidApartment } from './config.js';
+import {
+  BUILDINGS,
+  SPECIAL_FLAGS,
+  STORAGE_DIR,
+  getApartmentFloor,
+  getBuilding,
+  isValidApartment,
+} from './config.js';
 
 const writeQueues = new Map();
 const activeLocks = new Map();
@@ -789,8 +796,7 @@ export async function getAnalyticsData(perFloor = 8) {
         topDefectsMap.set(`Окно: ${wd}`, (topDefectsMap.get(`Окно: ${wd}`) || 0) + 1);
       }
 
-      const relIdx = apt - b.from;
-      const floor = Math.floor(relIdx / Math.max(1, perFloor)) + 1;
+      const floor = getApartmentFloor(b, apt);
       const fKey = `${b.id}:${floor}`;
       if (!floorHeatmap[fKey]) {
         floorHeatmap[fKey] = {
