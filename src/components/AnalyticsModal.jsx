@@ -98,7 +98,6 @@ export default function AnalyticsModal({ activeBuildingId, settings, onClose }) 
           {[
             { id: 'overview', label: 'Сводка и ТОП-10' },
             { id: 'heatmap', label: 'Тепловая карта этажей' },
-            { id: 'inspectors', label: 'Профили инспекторов' },
             { id: 'exports', label: 'Пакетные выгрузки / 1С / Power BI' },
           ].map((t) => (
             <button
@@ -339,45 +338,6 @@ export default function AnalyticsModal({ activeBuildingId, settings, onClose }) 
                       );
                     })}
                   </div>
-                </div>
-              )}
-
-              {tab === 'inspectors' && (
-                <div className="space-y-3">
-                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                    <Users className="h-4 w-4 text-blue-600" />
-                    Статистика по проверяющим
-                  </div>
-                  {(!data?.inspectors || data.inspectors.length === 0) ? (
-                    <p className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
-                      Пока ни в одной квартире не указано поле «Проверяющий».
-                    </p>
-                  ) : (
-                    <div className="overflow-x-auto rounded-xl border border-slate-200">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-50 text-slate-600">
-                          <tr>
-                            <th className="px-4 py-2.5">Проверяющий</th>
-                            <th className="px-4 py-2.5">Квартир осмотрено</th>
-                            <th className="px-4 py-2.5">Фотографий</th>
-                            <th className="px-4 py-2.5">С замечаниями / флагами</th>
-                            <th className="px-4 py-2.5">Готово</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {data.inspectors.map((ins) => (
-                            <tr key={ins.name}>
-                              <td className="px-4 py-2.5 font-semibold text-slate-900">{ins.name}</td>
-                              <td className="px-4 py-2.5">{ins.apartments}</td>
-                              <td className="px-4 py-2.5">{ins.photos}</td>
-                              <td className="px-4 py-2.5 text-amber-700 font-medium">{ins.issues}</td>
-                              <td className="px-4 py-2.5 text-emerald-700 font-medium">{ins.done}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
                 </div>
               )}
 

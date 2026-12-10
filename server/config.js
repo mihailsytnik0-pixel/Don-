@@ -44,6 +44,17 @@ export const SPECIAL_FLAGS = [
   { id: 'no_key', label: 'Нет ключа' },
 ];
 
+export const APARTMENT_DEFECTS = [
+  { id: 'open_no_key', label: 'Открыта, нет ключа' },
+  { id: 'closed_no_key', label: 'Закрыта, нет ключа' },
+  { id: 'glass_defect', label: 'Дефект стекла' },
+  { id: 'no_radiator', label: 'Отсутствие батареи' },
+  { id: 'no_balcony', label: 'Отсутствие балкона' },
+  { id: 'no_drip', label: 'Отсутствие отлива' },
+  { id: 'not_cleaned', label: 'Не убрано' },
+  { id: 'ready_to_show', label: 'Готова к показу' },
+];
+
 export const PHOTO_TAGS = [
   'Общий вид',
   'Черновые работы',

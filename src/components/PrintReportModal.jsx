@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Printer, X } from 'lucide-react';
-import { SPECIAL_FLAGS, STATUS_CONFIG } from '../utils.js';
+import { APARTMENT_DEFECTS, SPECIAL_FLAGS, STATUS_CONFIG } from '../utils.js';
 
 export default function PrintReportModal({
   title,
@@ -153,6 +153,9 @@ export default function PrintReportModal({
               const flags = (apt.flags || []).map(
                 (fid) => SPECIAL_FLAGS.find((f) => f.id === fid)?.label || fid
               );
+              const defects = (apt.defects || []).map(
+                (did) => APARTMENT_DEFECTS.find((d) => d.id === did)?.label || did
+              );
               const imagePhotos = (apt.photos || []).filter(
                 (p) => (p.mediaType || 'image') === 'image'
               );
@@ -169,12 +172,11 @@ export default function PrintReportModal({
                     <span className="text-xs font-semibold text-slate-600">
                       Статус: {st.label} · Фото: {imagePhotos.length}
                       {apt.sealed ? ' · Опечатана' : ''}
-                      {apt.inspector ? ` · Проверяющий: ${apt.inspector}` : ''}
                       {apt.inspectedAt ? ` · ${apt.inspectedAt}` : ''}
                     </span>
                   </div>
 
-                  {flags.length > 0 && (
+                  {(flags.length > 0 || defects.length > 0) && (
                     <div className="flex flex-wrap gap-1.5">
                       {flags.map((label) => (
                         <span
@@ -184,38 +186,14 @@ export default function PrintReportModal({
                           {label}
                         </span>
                       ))}
-                    </div>
-                  )}
-
-                  {(apt.doorDefectDetails?.length > 0 ||
-                    apt.windowDetails?.length > 0 ||
-                    apt.storageInfo?.material ||
-                    apt.keyInfo?.holder) && (
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 space-y-0.5">
-                      {apt.doorDefectDetails?.length > 0 && (
-                        <div>
-                          <strong>Дверь:</strong> {apt.doorDefectDetails.join(', ')}
-                        </div>
-                      )}
-                      {apt.windowDetails?.length > 0 && (
-                        <div>
-                          <strong>Окно:</strong> {apt.windowDetails.join(', ')}
-                          {apt.windowSashes ? ` (створок: ${apt.windowSashes})` : ''}
-                        </div>
-                      )}
-                      {apt.storageInfo?.material && (
-                        <div>
-                          <strong>Чужой склад:</strong> {apt.storageInfo.material}
-                          {apt.storageInfo.owner ? ` · ${apt.storageInfo.owner}` : ''}
-                          {apt.storageInfo.deadline ? ` · до ${apt.storageInfo.deadline}` : ''}
-                        </div>
-                      )}
-                      {apt.keyInfo?.holder && (
-                        <div>
-                          <strong>Ключ у:</strong> {apt.keyInfo.holder}
-                          {apt.keyInfo.issuedAt ? ` (${apt.keyInfo.issuedAt})` : ''}
-                        </div>
-                      )}
+                      {defects.map((label) => (
+                        <span
+                          key={label}
+                          className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800"
+                        >
+                          {label}
+                        </span>
+                      ))}
                     </div>
                   )}
 
@@ -256,19 +234,12 @@ export default function PrintReportModal({
                           <div className="p-2.5">
                             <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-blue-700">
                               <span>
-                                #{idx + 1} · {photo.room || 'Общее'} · {photo.tag || 'Общий вид'}
+                                #{idx + 1} · {photo.tag || 'Общий вид'}
                               </span>
                               <span className="font-normal text-slate-400">
                                 {new Date(photo.createdAt).toLocaleDateString('ru-RU')}
                               </span>
                             </div>
-                            <p className="mt-1 text-xs font-medium text-slate-900">
-                              {photo.caption ? (
-                                photo.caption
-                              ) : (
-                                <span className="italic text-slate-400">Без подписи</span>
-                              )}
-                            </p>
                             {showSha && photo.sha256 && (
                               <p className="mt-1 truncate font-mono text-[9px] text-slate-400">
                                 SHA-256: {photo.sha256}

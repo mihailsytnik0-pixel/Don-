@@ -15,7 +15,6 @@ import {
   Tag,
   CheckSquare,
   Square,
-  Sparkles,
   Star,
   QrCode,
   RotateCw,
@@ -30,16 +29,12 @@ import {
   Flashlight,
   KeyRound,
   Package,
-  DoorClosed,
-  AppWindow,
   Lock,
   Gauge,
   MessageSquare,
-  PenLine,
   Copy,
   Video,
   Mic,
-  Wand2,
   Zap,
   ShieldCheck,
   AlertCircle,
@@ -55,7 +50,6 @@ import {
   updatePhoto,
   replacePhotoImage,
   reorderPhotos,
-  batchUpdateCaptions,
   deletePhoto,
   downloadSinglePhoto,
   downloadApartmentZip,
@@ -70,25 +64,20 @@ import {
 } from '../imageTools.js';
 import { analyzeImageQuality, computeFileSha256, parseImageExif } from '../exifTools.js';
 import {
+  APARTMENT_DEFECTS,
   COLOR_HIGHLIGHTS,
   COLOR_HIGHLIGHT_LIST,
-  DOOR_DEFECT_DETAILS,
-  ROOM_OPTIONS,
   SPECIAL_FLAGS,
   STATUS_CONFIG,
   STORAGE_MATERIALS,
-  WINDOW_DETAILS,
   addActivityLog,
   formatBytes,
   getApartmentFloor,
   getPermissions,
-  normalizeCaptionText,
   pluralizePhotos,
-  suggestFromCaption,
 } from '../utils.js';
 import VoiceMicButton from './VoiceMicButton.jsx';
 import ScreenFlashlightModal from './ScreenFlashlightModal.jsx';
-import SignaturePadModal from './SignaturePadModal.jsx';
 
 function PhotoCard({
   photo,
@@ -99,7 +88,6 @@ function PhotoCard({
   buildingId,
   aptNumber,
   tags,
-  quickCaptions,
   perms,
   selected,
   onToggleSelect,
@@ -107,12 +95,9 @@ function PhotoCard({
   onOpenAnnotator,
   onMoveOrder,
   onAttachAfterPhoto,
-  onSuggestFlagsFromCaption,
   onRefresh,
 }) {
-  const [caption, setCaption] = useState(photo.caption || '');
   const [tag, setTag] = useState(photo.tag || 'Общий вид');
-  const [room, setRoom] = useState(photo.room || 'Общее');
   const [saving, setSaving] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
   const [busyImg, setBusyImg] = useState(false);
@@ -121,26 +106,18 @@ function PhotoCard({
   const mediaType = photo.mediaType || 'image';
 
   useEffect(() => {
-    setCaption(photo.caption || '');
     setTag(photo.tag || 'Общий вид');
-    setRoom(photo.room || 'Общее');
-  }, [photo.id, photo.caption, photo.tag, photo.room]);
+  }, [photo.id, photo.tag]);
 
-  const saveChanges = async (nextCaption = caption, nextTag = tag, nextRoom = room) => {
+  const saveChanges = async (nextTag = tag) => {
     if (!perms.canEditMeta) return;
-    if (
-      nextCaption === (photo.caption || '') &&
-      nextTag === (photo.tag || 'Общий вид') &&
-      nextRoom === (photo.room || 'Общее')
-    ) {
+    if (nextTag === (photo.tag || 'Общий вид')) {
       return;
     }
     setSaving(true);
     try {
       await updatePhoto(buildingId, aptNumber, photo.id, {
-        caption: nextCaption,
         tag: nextTag,
-        room: nextRoom,
       });
       setSavedFlash(true);
       setTimeout(() => setSavedFlash(false), 1500);
@@ -174,7 +151,7 @@ function PhotoCard({
       const file = await applyWatermarkToFile(photo.url, {
         buildingName,
         aptNumber,
-        caption,
+        caption: '',
         dateStr: photo.exif?.dateTime || new Date(photo.createdAt).toLocaleString('ru-RU'),
         frameId: photo.id,
         gpsLat: photo.exif?.lat,
@@ -192,7 +169,7 @@ function PhotoCard({
 
   const handleCopyToApts = async () => {
     const raw = window.prompt(
-      'Укажите номера квартир этого корпуса через запятую, куда скопировать этот файл (например: 226, 227):'
+      'Укажите номера квартир этого корпуса через запятую, куда скопировать этот файл (например: 405, 406):'
     );
     if (!raw) return;
     const targets = raw
@@ -216,7 +193,7 @@ function PhotoCard({
         blob,
         filename,
         title: `${buildingName}, Кв. №${aptNumber}`,
-        text: caption || photo.tag,
+        text: photo.tag,
       });
     } catch (err) {
       alert(err.message);
@@ -235,7 +212,6 @@ function PhotoCard({
     }
   };
 
-  const suggestion = perms.canEditMeta ? suggestFromCaption(caption) : { flags: [], tag: null };
   const afterPhoto = allPhotos.find((p) => p.pairId === photo.id);
   const parentBefore = photo.pairId ? allPhotos.find((p) => p.id === photo.pairId) : null;
 
@@ -257,7 +233,7 @@ function PhotoCard({
         ) : (
           <img
             src={photo.url}
-            alt={caption || photo.originalName}
+            alt={photo.tag || photo.originalName}
             onClick={() => onOpenLightbox(photo)}
             className="h-full w-full cursor-zoom-in object-cover transition duration-300 group-hover:scale-[1.02]"
           />
@@ -380,23 +356,6 @@ function PhotoCard({
 
       <div className="flex flex-1 flex-col gap-2 p-3">
         <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <select
-            disabled={!perms.canEditMeta}
-            value={room}
-            onChange={(e) => {
-              const val = e.target.value;
-              setRoom(val);
-              saveChanges(caption, tag, val);
-            }}
-            className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-1 text-[11px] font-medium text-slate-700 disabled:opacity-70"
-          >
-            {ROOM_OPTIONS.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
-
           <div className="flex items-center gap-1">
             <Tag className="h-3 w-3 text-slate-400" />
             <select
@@ -405,7 +364,7 @@ function PhotoCard({
               onChange={(e) => {
                 const val = e.target.value;
                 setTag(val);
-                saveChanges(caption, val, room);
+                saveChanges(val);
               }}
               className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-1 text-[11px] font-medium text-slate-700 disabled:opacity-70"
             >
@@ -416,51 +375,8 @@ function PhotoCard({
               ))}
             </select>
           </div>
-        </div>
-
-        <div className="relative">
-          <textarea
-            rows={2}
-            disabled={!perms.canEditMeta}
-            value={caption}
-            onChange={(e) => setCaption(e.target.value)}
-            onBlur={() => saveChanges(caption, tag, room)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                e.currentTarget.blur();
-              }
-            }}
-            placeholder="Добавьте подпись к фото..."
-            className="w-full resize-none rounded-lg border border-slate-200 bg-slate-50/70 py-1.5 pr-8 pl-2.5 text-sm text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none disabled:bg-slate-50"
-          />
-          {perms.canEditMeta && (
-            <div className="absolute top-1.5 right-1.5 flex flex-col gap-1">
-              <VoiceMicButton
-                onTranscript={(text) => {
-                  const next = caption ? `${caption} ${text}` : text;
-                  setCaption(next);
-                  saveChanges(next, tag, room);
-                }}
-              />
-              {caption.trim().length > 2 && (
-                <button
-                  type="button"
-                  title="Привести сокращения к стандарту (дв.→дверь, зам.→замок)"
-                  onClick={() => {
-                    const norm = normalizeCaptionText(caption);
-                    setCaption(norm);
-                    saveChanges(norm, tag, room);
-                  }}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-blue-600"
-                >
-                  <Wand2 className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-          )}
           {(saving || savedFlash) && (
-            <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded bg-white/95 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 shadow-xs">
+            <span className="inline-flex items-center gap-1 rounded bg-white/95 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 shadow-xs">
               {saving ? (
                 'Сохранение...'
               ) : (
@@ -471,55 +387,6 @@ function PhotoCard({
             </span>
           )}
         </div>
-
-        {/* Auto-suggested Flag/Tag pill from caption text */}
-        {perms.canEditMeta && (suggestion.flags.length > 0 || (suggestion.tag && suggestion.tag !== tag)) && (
-          <div className="flex flex-wrap items-center gap-1">
-            {suggestion.tag && suggestion.tag !== tag && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTag(suggestion.tag);
-                  saveChanges(caption, suggestion.tag, room);
-                }}
-                className="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700 hover:bg-blue-100"
-              >
-                + Тег «{suggestion.tag}»
-              </button>
-            )}
-            {suggestion.flags.map((fid) => {
-              const sf = SPECIAL_FLAGS.find((x) => x.id === fid);
-              return (
-                <button
-                  key={fid}
-                  type="button"
-                  onClick={() => onSuggestFlagsFromCaption([fid])}
-                  className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
-                >
-                  + Флаг «{sf?.label || fid}»
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {perms.canEditMeta && (
-          <div className="flex flex-wrap items-center gap-1">
-            {quickCaptions.slice(0, 4).map((qc) => (
-              <button
-                key={qc}
-                type="button"
-                onClick={() => {
-                  setCaption(qc);
-                  saveChanges(qc, tag, room);
-                }}
-                className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600 hover:bg-blue-50 hover:text-blue-700"
-              >
-                {qc}
-              </button>
-            ))}
-          </div>
-        )}
 
         {(photo.exif?.dateTime || photo.exif?.model || photo.sha256) && (
           <div className="rounded bg-slate-50 px-2 py-1 text-[10px] text-slate-500 space-y-0.5">
@@ -614,15 +481,12 @@ export default function ApartmentDetail({
 }) {
   const perms = permissions || getPermissions(settings);
   const demoMode = Boolean(settings?.customerDemoMode);
-  const quickCaptions = settings?.quickCaptions || [];
   const checklistItems = settings?.checklistItems || [];
 
   const [status, setStatus] = useState(apartment.status || 'not_started');
   const [colorTag, setColorTag] = useState(apartment.colorTag || '');
   const [flags, setFlags] = useState(apartment.flags || []);
-  const [doorDefectDetails, setDoorDefectDetails] = useState(apartment.doorDefectDetails || []);
-  const [windowDetails, setWindowDetails] = useState(apartment.windowDetails || []);
-  const [windowSashes, setWindowSashes] = useState(apartment.windowSashes || '');
+  const [defects, setDefects] = useState(apartment.defects || []);
   const [storageInfo, setStorageInfo] = useState(
     apartment.storageInfo || { material: '', owner: '', deadline: '' }
   );
@@ -633,7 +497,6 @@ export default function ApartmentDetail({
     apartment.meters || { coldWater: '', hotWater: '', electricity: '', heat: '' }
   );
   const [note, setNote] = useState(apartment.note || '');
-  const [inspector, setInspector] = useState(apartment.inspector || settings?.inspectorName || '');
   const [inspectedAt, setInspectedAt] = useState(apartment.inspectedAt || '');
   const [checklist, setChecklist] = useState(apartment.checklist || {});
   const [favorite, setFavorite] = useState(Boolean(apartment.favorite));
@@ -641,10 +504,8 @@ export default function ApartmentDetail({
 
   const [stagedFiles, setStagedFiles] = useState([]);
   const [uploadTag, setUploadTag] = useState(tags[0] || 'Общий вид');
-  const [uploadRoom, setUploadRoom] = useState('Общее');
   const [compressOnUpload, setCompressOnUpload] = useState(settings?.autoCompress ?? true);
   const [watermarkOnUpload, setWatermarkOnUpload] = useState(settings?.autoWatermark ?? false);
-  const [bulkUploadCaption, setBulkUploadCaption] = useState('');
   const [uploading, setUploading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [burstActive, setBurstActive] = useState(false);
@@ -655,15 +516,12 @@ export default function ApartmentDetail({
   const [commentText, setCommentText] = useState('');
   const [lockWarning, setLockWarning] = useState(null);
   const [showFlashlight, setShowFlashlight] = useState(false);
-  const [showSignaturePad, setShowSignaturePad] = useState(false);
   const [showMeters, setShowMeters] = useState(
     Object.values(apartment.meters || {}).some(Boolean)
   );
 
   const [selectedIds, setSelectedIds] = useState(new Set());
-  const [batchCaptionText, setBatchCaptionText] = useState('');
   const [photoFilter, setPhotoFilter] = useState('all');
-  const [roomFilter, setRoomFilter] = useState('all');
   const [compareMode, setCompareMode] = useState(false);
   const [busyExport, setBusyExport] = useState(false);
 
@@ -677,16 +535,13 @@ export default function ApartmentDetail({
     setStatus(apartment.status || 'not_started');
     setColorTag(apartment.colorTag || '');
     setFlags(apartment.flags || []);
-    setDoorDefectDetails(apartment.doorDefectDetails || []);
-    setWindowDetails(apartment.windowDetails || []);
-    setWindowSashes(apartment.windowSashes || '');
+    setDefects(apartment.defects || []);
     setStorageInfo(apartment.storageInfo || { material: '', owner: '', deadline: '' });
     setKeyInfo(apartment.keyInfo || { holder: '', issuedAt: '', note: '' });
     setSealed(Boolean(apartment.sealed));
     setSealedAt(apartment.sealedAt || '');
     setMeters(apartment.meters || { coldWater: '', hotWater: '', electricity: '', heat: '' });
     setNote(apartment.note || '');
-    setInspector(apartment.inspector || settings?.inspectorName || '');
     setInspectedAt(apartment.inspectedAt || '');
     setChecklist(apartment.checklist || {});
     setFavorite(Boolean(apartment.favorite));
@@ -762,11 +617,13 @@ export default function ApartmentDetail({
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  const toggleSubDetail = (arr, setArr, field, val) => {
+  const toggleDefect = (defectId) => {
     if (!perms.canEditMeta) return;
-    const next = arr.includes(val) ? arr.filter((x) => x !== val) : [...arr, val];
-    setArr(next);
-    patchApt({ [field]: next });
+    const exists = defects.includes(defectId);
+    const next = exists ? defects.filter((d) => d !== defectId) : [...defects, defectId];
+    setDefects(next);
+    const label = APARTMENT_DEFECTS.find((d) => d.id === defectId)?.label || defectId;
+    patchApt({ defects: next }, exists ? `Снят дефект: ${label}` : `Дефект: ${label}`);
   };
 
   const handleToggleSealed = () => {
@@ -779,7 +636,7 @@ export default function ApartmentDetail({
   };
 
   const handleSaveMeta = () => {
-    patchApt({ note, inspector, inspectedAt, storageInfo, keyInfo, meters, windowSashes });
+    patchApt({ note, inspectedAt, storageInfo, keyInfo, meters });
     setNoteSaved(true);
     setTimeout(() => setNoteSaved(false), 1500);
   };
@@ -813,7 +670,7 @@ export default function ApartmentDetail({
         id: `${Date.now()}_${idx}_${Math.random().toString(36).slice(2)}`,
         file,
         previewUrl: URL.createObjectURL(file),
-        caption: bulkUploadCaption || '',
+        caption: '',
         exif,
         qualityFlags,
         sha256: sha,
@@ -863,7 +720,7 @@ export default function ApartmentDetail({
         processed,
         perms.isContractor ? 'Устранено' : uploadTag,
         {
-          room: uploadRoom,
+          room: 'Общее',
           role: perms.isContractor ? 'after' : 'normal',
         }
       );
@@ -886,7 +743,6 @@ export default function ApartmentDetail({
     if ((!perms.canUploadAny && !perms.canUploadAfter) || stagedFiles.length === 0 || uploading) return;
     const items = [...stagedFiles];
     setStagedFiles([]);
-    setBulkUploadCaption('');
     await uploadPreparedItems(items);
   };
 
@@ -915,7 +771,7 @@ export default function ApartmentDetail({
           apartment.apartmentNumber,
           [{ file, caption: 'Голосовая заметка' }],
           perms.isContractor ? 'Устранено' : uploadTag,
-          { room: uploadRoom, role: perms.isContractor ? 'after' : 'normal' }
+          { room: 'Общее', role: perms.isContractor ? 'after' : 'normal' }
         );
         addActivityLog('Записана аудиозаметка', `${building.name}, Кв. №${apartment.apartmentNumber}`);
         await onRefresh();
@@ -1009,19 +865,6 @@ export default function ApartmentDetail({
     });
   };
 
-  const handleBatchApplyCaption = async () => {
-    if (selectedIds.size === 0) return;
-    const updates = Array.from(selectedIds).map((id) => ({ id, caption: batchCaptionText }));
-    try {
-      await batchUpdateCaptions(building.id, apartment.apartmentNumber, updates);
-      setBatchCaptionText('');
-      setSelectedIds(new Set());
-      await onRefresh();
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
   const handleBatchDelete = async () => {
     if (selectedIds.size === 0) return;
     if (!window.confirm(`Удалить выбранные файлы (${selectedIds.size} шт.)?`)) return;
@@ -1088,9 +931,7 @@ export default function ApartmentDetail({
 
   const photos = apartment.photos || [];
   const filteredPhotos = photos.filter((p) => {
-    if (roomFilter !== 'all' && (p.room || 'Общее') !== roomFilter) return false;
     if (photoFilter === 'all') return true;
-    if (photoFilter === 'uncaptioned') return !p.caption || !p.caption.trim();
     return p.tag === photoFilter;
   });
 
@@ -1402,91 +1243,35 @@ export default function ApartmentDetail({
           </button>
         </div>
 
-        {/* Specialized Sub-Cards for Door, Window, Foreign Storage & Keys (#8-11) */}
-        {(flags.includes('door_defect') ||
-          flags.includes('no_window') ||
-          flags.includes('foreign_storage') ||
+        {/* Строка «Дефект» на выбор */}
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+          <span className="text-xs font-semibold text-slate-500">Дефект:</span>
+          {APARTMENT_DEFECTS.map((df) => {
+            const active = defects.includes(df.id);
+            return (
+              <button
+                key={df.id}
+                type="button"
+                disabled={!perms.canEditMeta}
+                onClick={() => toggleDefect(df.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${
+                  active
+                    ? df.activeBtn
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {active && <Check className="h-3.5 w-3.5" />}
+                {df.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Specialized Sub-Cards for Foreign Storage & Keys */}
+        {(flags.includes('foreign_storage') ||
           flags.includes('no_key') ||
           keyInfo.holder) && (
           <div className="mt-3 grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 md:grid-cols-2">
-            {flags.includes('door_defect') && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
-                <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-rose-800">
-                  <DoorClosed className="h-4 w-4" />
-                  Детали дефекта двери
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {DOOR_DEFECT_DETAILS.map((dd) => {
-                    const active = doorDefectDetails.includes(dd);
-                    return (
-                      <button
-                        key={dd}
-                        type="button"
-                        disabled={!perms.canEditMeta}
-                        onClick={() =>
-                          toggleSubDetail(
-                            doorDefectDetails,
-                            setDoorDefectDetails,
-                            'doorDefectDetails',
-                            dd
-                          )
-                        }
-                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                          active
-                            ? 'border-rose-600 bg-rose-600 text-white'
-                            : 'border-rose-200 bg-white text-rose-800'
-                        }`}
-                      >
-                        {dd}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {flags.includes('no_window') && (
-              <div className="rounded-xl border border-orange-200 bg-orange-50/50 p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-xs font-bold text-orange-800">
-                    <AppWindow className="h-4 w-4" />
-                    Детали по окну
-                  </span>
-                  <input
-                    type="text"
-                    disabled={!perms.canEditMeta}
-                    value={windowSashes}
-                    onChange={(e) => setWindowSashes(e.target.value)}
-                    onBlur={handleSaveMeta}
-                    placeholder="Кол-во створок"
-                    className="w-28 rounded border border-orange-200 bg-white px-2 py-0.5 text-[11px]"
-                  />
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {WINDOW_DETAILS.map((wd) => {
-                    const active = windowDetails.includes(wd);
-                    return (
-                      <button
-                        key={wd}
-                        type="button"
-                        disabled={!perms.canEditMeta}
-                        onClick={() =>
-                          toggleSubDetail(windowDetails, setWindowDetails, 'windowDetails', wd)
-                        }
-                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                          active
-                            ? 'border-orange-600 bg-orange-600 text-white'
-                            : 'border-orange-200 bg-white text-orange-800'
-                        }`}
-                      >
-                        {wd}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
             {flags.includes('foreign_storage') && (
               <div className="rounded-xl border border-purple-200 bg-purple-50/50 p-3 space-y-2">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-purple-800">
@@ -1578,8 +1363,8 @@ export default function ApartmentDetail({
           </div>
         )}
 
-        {/* Status, Inspector, Date & Note */}
-        <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 md:grid-cols-4">
+        {/* Status, Date & Note */}
+        <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 md:grid-cols-3">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Статус</label>
             <select
@@ -1600,19 +1385,6 @@ export default function ApartmentDetail({
                 </option>
               ))}
             </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-500">Проверяющий</label>
-            <input
-              type="text"
-              disabled={!perms.canEditMeta}
-              value={inspector}
-              onChange={(e) => setInspector(e.target.value)}
-              onBlur={handleSaveMeta}
-              placeholder="ФИО проверяющего"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50"
-            />
           </div>
 
           <div>
@@ -1655,7 +1427,7 @@ export default function ApartmentDetail({
           )}
         </div>
 
-        {/* Checklist + Meters + Electronic Signature triggers */}
+        {/* Checklist + Meters triggers */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {checklistItems.length > 0 && (
@@ -1704,21 +1476,6 @@ export default function ApartmentDetail({
               <Gauge className="h-3.5 w-3.5 text-blue-600" />
               Счётчики
             </button>
-
-            {perms.canEditMeta && (
-              <button
-                type="button"
-                onClick={() => setShowSignaturePad(true)}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
-                  apartment.signatures?.inspectorSig || apartment.signatures?.receiverSig
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <PenLine className="h-3.5 w-3.5" />
-                {apartment.signatures?.inspectorSig ? 'Подписи (есть)' : 'Подпись акта'}
-              </button>
-            )}
           </div>
         </div>
 
@@ -1940,18 +1697,6 @@ export default function ApartmentDetail({
 
                 <div className="flex flex-wrap items-center gap-2">
                   <select
-                    value={uploadRoom}
-                    onChange={(e) => setUploadRoom(e.target.value)}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
-                  >
-                    {ROOM_OPTIONS.map((r) => (
-                      <option key={r} value={r}>
-                        Зона: {r}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
                     value={uploadTag}
                     onChange={(e) => setUploadTag(e.target.value)}
                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
@@ -1962,33 +1707,6 @@ export default function ApartmentDetail({
                       </option>
                     ))}
                   </select>
-
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="text"
-                      value={bulkUploadCaption}
-                      onChange={(e) => setBulkUploadCaption(e.target.value)}
-                      placeholder="Общая подпись..."
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                    />
-                    <VoiceMicButton
-                      onTranscript={(txt) =>
-                        setBulkUploadCaption((prev) => (prev ? `${prev} ${txt}` : txt))
-                      }
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setStagedFiles((prev) =>
-                          prev.map((item) => ({ ...item, caption: bulkUploadCaption }))
-                        )
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      <Sparkles className="h-3.5 w-3.5 text-blue-600" />
-                      Ко всем
-                    </button>
-                  </div>
 
                   <button
                     type="button"
@@ -2011,25 +1729,6 @@ export default function ApartmentDetail({
                   </button>
                 </div>
               </div>
-
-              {quickCaptions.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-slate-500">Быстрые подписи:</span>
-                  {quickCaptions.map((qc) => (
-                    <button
-                      key={qc}
-                      type="button"
-                      onClick={() => {
-                        setBulkUploadCaption(qc);
-                        setStagedFiles((prev) => prev.map((item) => ({ ...item, caption: qc })));
-                      }}
-                      className="rounded-full border border-blue-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-50"
-                    >
-                      {qc}
-                    </button>
-                  ))}
-                </div>
-              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
                 {stagedFiles.map((item) => (
@@ -2059,31 +1758,6 @@ export default function ApartmentDetail({
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-1 p-2">
-                      <input
-                        type="text"
-                        value={item.caption}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setStagedFiles((prev) =>
-                            prev.map((x) => (x.id === item.id ? { ...x, caption: val } : x))
-                          );
-                        }}
-                        placeholder="Подпись к фото..."
-                        className="w-full rounded border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                      />
-                      <VoiceMicButton
-                        onTranscript={(txt) =>
-                          setStagedFiles((prev) =>
-                            prev.map((x) =>
-                              x.id === item.id
-                                ? { ...x, caption: x.caption ? `${x.caption} ${txt}` : txt }
-                                : x
-                            )
-                          )
-                        }
-                      />
-                    </div>
                   </div>
                 ))}
               </div>
@@ -2107,17 +1781,6 @@ export default function ApartmentDetail({
             >
               Все ({photos.length})
             </button>
-            <button
-              type="button"
-              onClick={() => setPhotoFilter('uncaptioned')}
-              className={`rounded-lg px-2.5 py-1.5 text-xs font-medium ${
-                photoFilter === 'uncaptioned'
-                  ? 'bg-slate-900 text-white'
-                  : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              Без подписи ({photos.filter((p) => !p.caption?.trim()).length})
-            </button>
             {tags
               .filter((t) => photos.some((p) => p.tag === t))
               .map((t) => (
@@ -2137,19 +1800,6 @@ export default function ApartmentDetail({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={roomFilter}
-              onChange={(e) => setRoomFilter(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
-            >
-              <option value="all">Все зоны / комнаты</option>
-              {ROOM_OPTIONS.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
-
             {beforeAfterPairs.length > 0 && (
               <button
                 type="button"
@@ -2191,20 +1841,6 @@ export default function ApartmentDetail({
               Выбрано файлов: {selectedIds.size}
             </span>
             <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={batchCaptionText}
-                onChange={(e) => setBatchCaptionText(e.target.value)}
-                placeholder="Подпись для выбранных..."
-                className="rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-              />
-              <button
-                type="button"
-                onClick={handleBatchApplyCaption}
-                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-              >
-                Применить подпись
-              </button>
               <button
                 type="button"
                 onClick={handleBatchDelete}
@@ -2229,13 +1865,10 @@ export default function ApartmentDetail({
                   </div>
                   <img
                     src={before.url}
-                    alt={before.caption}
+                    alt={before.tag}
                     onClick={() => onOpenLightbox(before)}
                     className="aspect-[4/3] w-full cursor-zoom-in rounded-xl object-cover"
                   />
-                  <p className="mt-1.5 text-sm font-medium text-slate-800">
-                    {before.caption || 'Без подписи'}
-                  </p>
                 </div>
                 <div className="space-y-3">
                   {afterList.map((after) => (
@@ -2245,13 +1878,10 @@ export default function ApartmentDetail({
                       </div>
                       <img
                         src={after.url}
-                        alt={after.caption}
+                        alt={after.tag}
                         onClick={() => onOpenLightbox(after)}
                         className="aspect-[4/3] w-full cursor-zoom-in rounded-xl object-cover"
                       />
-                      <p className="mt-1.5 text-sm font-medium text-slate-800">
-                        {after.caption || 'Без подписи'}
-                      </p>
                     </div>
                   ))}
                 </div>
@@ -2279,7 +1909,6 @@ export default function ApartmentDetail({
                   buildingId={building.id}
                   aptNumber={apartment.apartmentNumber}
                   tags={tags}
-                  quickCaptions={quickCaptions}
                   perms={perms}
                   selected={selectedIds.has(photo.id)}
                   onToggleSelect={toggleSelect}
@@ -2385,16 +2014,6 @@ export default function ApartmentDetail({
       </div>
 
       {showFlashlight && <ScreenFlashlightModal onClose={() => setShowFlashlight(false)} />}
-
-      {showSignaturePad && (
-        <SignaturePadModal
-          signatures={apartment.signatures}
-          onClose={() => setShowSignaturePad(false)}
-          onSave={async (sigs) => {
-            await patchApt({ signatures: sigs }, 'Подписан акт осмотра');
-          }}
-        />
-      )}
     </div>
   );
 }

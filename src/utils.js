@@ -101,6 +101,69 @@ export const SPECIAL_FLAGS = [
   },
 ];
 
+export const APARTMENT_DEFECTS = [
+  {
+    id: 'open_no_key',
+    label: 'Открыта, нет ключа',
+    short: 'Откр. без ключа',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    activeBtn: 'bg-amber-600 text-white border-amber-600 shadow-xs',
+  },
+  {
+    id: 'closed_no_key',
+    label: 'Закрыта, нет ключа',
+    short: 'Закр. без ключа',
+    badgeClass: 'bg-slate-800 text-white border-slate-800',
+    activeBtn: 'bg-slate-900 text-white border-slate-900 shadow-xs',
+  },
+  {
+    id: 'glass_defect',
+    label: 'Дефект стекла',
+    short: 'Дефект стекла',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    activeBtn: 'bg-rose-600 text-white border-rose-600 shadow-xs',
+  },
+  {
+    id: 'no_radiator',
+    label: 'Отсутствие батареи',
+    short: 'Нет батареи',
+    badgeClass: 'bg-orange-50 text-orange-700 border-orange-200',
+    activeBtn: 'bg-orange-600 text-white border-orange-600 shadow-xs',
+  },
+  {
+    id: 'no_balcony',
+    label: 'Отсутствие балкона',
+    short: 'Нет балкона',
+    badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',
+    activeBtn: 'bg-purple-600 text-white border-purple-600 shadow-xs',
+  },
+  {
+    id: 'no_drip',
+    label: 'Отсутствие отлива',
+    short: 'Нет отлива',
+    badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+    activeBtn: 'bg-sky-600 text-white border-sky-600 shadow-xs',
+  },
+  {
+    id: 'not_cleaned',
+    label: 'Не убрано',
+    short: 'Не убрано',
+    badgeClass: 'bg-yellow-50 text-yellow-800 border-yellow-300',
+    activeBtn: 'bg-yellow-600 text-white border-yellow-600 shadow-xs',
+  },
+  {
+    id: 'ready_to_show',
+    label: 'Готова к показу',
+    short: 'Готова к показу',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    activeBtn: 'bg-emerald-600 text-white border-emerald-600 shadow-xs',
+  },
+];
+
+export function getDefectLabel(id) {
+  return APARTMENT_DEFECTS.find((d) => d.id === id)?.label || id;
+}
+
 export const DOOR_DEFECT_DETAILS = [
   'Замок / личинка',
   'Перекос коробки',
