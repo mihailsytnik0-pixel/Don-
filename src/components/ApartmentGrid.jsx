@@ -32,6 +32,8 @@ import {
   SPECIAL_FLAGS,
   STATUS_CONFIG,
   addActivityLog,
+  getApartmentFloor,
+  getBuildingFloors,
   pluralizeApartments,
   pluralizePhotos,
 } from '../utils.js';
@@ -62,6 +64,7 @@ export default function ApartmentGrid({
 }) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState(initialFlagFilter || 'all');
+  const [floorFilter, setFloorFilter] = useState('all');
   const [viewMode, setViewMode] = useState('grid'); // grid | list | chess
   const [includeEmptyInZip, setIncludeEmptyInZip] = useState(false);
   const [busyExport, setBusyExport] = useState(false);
@@ -75,9 +78,16 @@ export default function ApartmentGrid({
 
   const canEditMeta = permissions ? permissions.canEditMeta : !settings?.readOnlyMode;
 
+  const buildingFloors = useMemo(() => getBuildingFloors(building), [building]);
+
   const filteredApartments = useMemo(() => {
     const q = search.trim().toLowerCase();
     return apartments.filter((apt) => {
+      if (floorFilter !== 'all') {
+        if (getApartmentFloor(building, apt.apartmentNumber) !== Number(floorFilter)) {
+          return false;
+        }
+      }
       if (filter === 'favorite' && !apt.favorite) return false;
       if (filter === 'with_photos' && apt.photoCount === 0) return false;
       if (filter === 'empty' && apt.photoCount > 0) return false;
@@ -109,19 +119,19 @@ export default function ApartmentGrid({
         (apt.storageInfo?.owner && apt.storageInfo.owner.toLowerCase().includes(q))
       );
     });
-  }, [apartments, filter, search]);
+  }, [apartments, building, filter, floorFilter, search]);
 
   const chessFloors = useMemo(() => {
-    const perFloor = Math.max(2, Number(settings?.perFloor) || 8);
-    const floors = [];
-    for (let i = 0; i < filteredApartments.length; i += perFloor) {
-      floors.push({
-        floorNum: Math.floor(i / perFloor) + 1,
-        items: filteredApartments.slice(i, i + perFloor),
-      });
+    const map = new Map();
+    for (const apt of filteredApartments) {
+      const fl = getApartmentFloor(building, apt.apartmentNumber);
+      if (!map.has(fl)) map.set(fl, []);
+      map.get(fl).push(apt);
     }
-    return floors.reverse();
-  }, [filteredApartments, settings?.perFloor]);
+    return Array.from(map.entries())
+      .sort((a, b) => b[0] - a[0])
+      .map(([floorNum, items]) => ({ floorNum, items }));
+  }, [filteredApartments, building]);
 
   const handleQuickJump = (e) => {
     e.preventDefault();
@@ -393,6 +403,20 @@ export default function ApartmentGrid({
           </form>
 
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={floorFilter}
+              onChange={(e) => setFloorFilter(e.target.value)}
+              title="Фильтр по этажу"
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
+            >
+              <option value="all">Все этажи (3–19)</option>
+              {buildingFloors.map((fl) => (
+                <option key={fl.floorNum} value={String(fl.floorNum)}>
+                  {fl.floorNum} эт. · {fl.count} кв. ({fl.from}–{fl.to})
+                </option>
+              ))}
+            </select>
+
             {(permissions ? permissions.canEditMeta : !settings?.readOnlyMode) && (
               <button
                 type="button"
@@ -674,6 +698,7 @@ export default function ApartmentGrid({
             onClick={() => {
               setSearch('');
               setFilter('all');
+              setFloorFilter('all');
             }}
             className="mt-3 rounded-lg bg-slate-100 px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-200"
           >
@@ -682,15 +707,16 @@ export default function ApartmentGrid({
         </div>
       ) : viewMode === 'chess' ? (
         <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="mb-2 flex items-center justify-between text-xs text-slate-500">
-            <span>Шахматка ({settings?.perFloor || 8} кв. на этаже)</span>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span>Шахматка по этажам (3–18 эт. по 13 кв., 19 эт. — 9 кв.)</span>
             <span>Нажмите на ячейку, чтобы открыть папку квартиры</span>
           </div>
           <div className="space-y-2 overflow-x-auto">
             {chessFloors.map((fl) => (
               <div key={fl.floorNum} className="flex items-center gap-2">
-                <div className="w-16 shrink-0 text-right text-xs font-semibold text-slate-400">
-                  Эт. {fl.floorNum}
+                <div className="w-20 shrink-0 text-right text-xs font-semibold text-slate-500">
+                  <div>{fl.floorNum} эт.</div>
+                  <div className="text-[10px] font-normal text-slate-400">{fl.items.length} кв.</div>
                 </div>
                 <div className="flex flex-1 flex-wrap gap-1.5">
                   {fl.items.map((apt) => {
@@ -872,7 +898,10 @@ export default function ApartmentGrid({
                   </div>
 
                   <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
-                    <span>{hasPhotos ? pluralizePhotos(apt.photoCount) : 'Нет фото'}</span>
+                    <span>
+                      {getApartmentFloor(building, apt.apartmentNumber)} эт. ·{' '}
+                      {hasPhotos ? pluralizePhotos(apt.photoCount) : 'Нет фото'}
+                    </span>
                     {hasPhotos && (
                       <span className="inline-flex items-center gap-0.5 text-slate-500">
                         <MessageSquareText className="h-3 w-3" />
@@ -927,6 +956,9 @@ export default function ApartmentGrid({
                             <Folder className="h-4 w-4 text-amber-500" />
                           )}
                           <span>Кв. №{apt.apartmentNumber}</span>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                            {getApartmentFloor(building, apt.apartmentNumber)} эт.
+                          </span>
                           {apt.favorite && <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />}
                         </div>
                       </td>

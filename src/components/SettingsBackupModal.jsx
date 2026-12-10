@@ -400,14 +400,14 @@ export default function SettingsBackupModal({ settings, onSaveSettings, onRefres
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600">
-                    Квартир на этаже (шахматка)
+                    Квартир на этаже (по умолчанию 13, на 19 эт. — 9)
                   </label>
                   <input
                     type="number"
                     min={2}
                     max={24}
                     value={form.perFloor}
-                    onChange={(e) => setForm({ ...form, perFloor: Number(e.target.value) || 8 })}
+                    onChange={(e) => setForm({ ...form, perFloor: Number(e.target.value) || 13 })}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>

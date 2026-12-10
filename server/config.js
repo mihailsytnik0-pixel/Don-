@@ -10,8 +10,25 @@ export const STORAGE_DIR = process.env.STORAGE_DIR
   : path.join(ROOT_DIR, 'storage');
 
 export const BUILDINGS = [
-  { id: 3, name: 'Корпус 2.2', shortName: 'Корпус 2.2', from: 398, to: 614 },
+  {
+    id: 3,
+    name: 'Корпус 2.2',
+    shortName: 'Корпус 2.2',
+    from: 398,
+    to: 614,
+    startFloor: 3,
+    perFloor: 13,
+  },
 ];
+
+export function getApartmentFloor(building, aptNumber) {
+  if (!building) return 1;
+  const from = Number(building.from) || 398;
+  const startFloor = Number(building.startFloor) || (from === 398 ? 3 : 1);
+  const perFloor = Number(building.perFloor) || 13;
+  const idx = Math.max(0, Number(aptNumber) - from);
+  return startFloor + Math.floor(idx / perFloor);
+}
 
 export const APARTMENT_STATUSES = [
   { id: 'not_started', label: 'Не начато' },

@@ -368,6 +368,9 @@ export default function BuildingOverview({
                       }`}
                     />
                     <span className="font-semibold text-slate-900">{b.name}</span>
+                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                      3–18 эт. по 13 кв., 19 эт. — 9 кв.
+                    </span>
                   </div>
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${

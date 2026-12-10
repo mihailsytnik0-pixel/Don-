@@ -14,7 +14,13 @@ import {
   BorderStyle,
 } from 'docx';
 import { imageToJpegBytes } from './imageTools.js';
-import { COLOR_HIGHLIGHTS, SPECIAL_FLAGS, STATUS_CONFIG, loadSettings } from './utils.js';
+import {
+  COLOR_HIGHLIGHTS,
+  SPECIAL_FLAGS,
+  STATUS_CONFIG,
+  getApartmentFloor,
+  loadSettings,
+} from './utils.js';
 
 export function triggerBlobDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -59,7 +65,8 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
   const ws = wb.addWorksheet(sheetName.slice(0, 31));
 
   ws.columns = [
-    { header: 'Корпус', key: 'building', width: 12 },
+    { header: 'Корпус', key: 'building', width: 14 },
+    { header: 'Этаж', key: 'floor', width: 8 },
     { header: 'Квартира', key: 'apt', width: 10 },
     { header: 'Цвет', key: 'color', width: 13 },
     { header: 'Статус', key: 'status', width: 15 },
@@ -83,11 +90,16 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
     const flagsStr = getFlagLabels(apt.flags || []);
     const detailsStr = buildAptExtraDetails(apt);
     const bName = apt.buildingName || apt.building?.name || `Корпус ${apt.buildingId}`;
+    const floorNum = getApartmentFloor(
+      apt.building || { id: apt.buildingId, from: 398, startFloor: 3, perFloor: 13 },
+      apt.apartmentNumber
+    );
 
     if (!apt.photos || apt.photos.length === 0) {
       const row = ws.getRow(rowIdx);
       row.values = {
         building: bName,
+        floor: floorNum,
         apt: apt.apartmentNumber,
         color: colorLabel,
         status: statusLabel,
@@ -110,6 +122,7 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
       const shaStr = photo.sha256 ? `\nSHA256: ${photo.sha256.slice(0, 12)}…` : '';
       row.values = {
         building: bName,
+        floor: floorNum,
         apt: apt.apartmentNumber,
         color: colorLabel,
         status: statusLabel,
@@ -135,7 +148,7 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
           const targetH = Math.min(130, Math.max(75, Math.round((height / width) * targetW)));
           row.height = Math.round(targetH * 0.78) + 8;
           ws.addImage(imageId, {
-            tl: { col: 11, row: rowIdx - 1 },
+            tl: { col: 12, row: rowIdx - 1 },
             ext: { width: targetW, height: targetH },
           });
         } catch {
