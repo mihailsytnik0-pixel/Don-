@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { blobToDataUrl, dataUrlToBlob } from './imageTools.js';
 import { computeFileSha256 } from './exifTools.js';
 import {
+  APARTMENT_DEFECTS,
   buildStructuredFileName,
   getDeviceId,
   loadSettings,
@@ -191,6 +192,7 @@ function defaultAptRecord(bId, aptNum) {
     status: 'not_started',
     colorTag: '',
     flags: [],
+    defects: [],
     doorDefectDetails: [],
     windowDetails: [],
     windowSashes: '',
@@ -217,6 +219,7 @@ function normalizeAptRecord(rec, bId, aptNum) {
     ...def,
     ...rec,
     flags: Array.isArray(rec.flags) ? rec.flags : [],
+    defects: Array.isArray(rec.defects) ? rec.defects : [],
     doorDefectDetails: Array.isArray(rec.doorDefectDetails) ? rec.doorDefectDetails : [],
     windowDetails: Array.isArray(rec.windowDetails) ? rec.windowDetails : [],
     storageInfo: { ...def.storageInfo, ...(rec.storageInfo || {}) },
@@ -481,6 +484,8 @@ export async function localFetchBuildingApartments(buildingId) {
   const apartments = [];
   const statusCounts = { not_started: 0, in_progress: 0, issues: 0, done: 0 };
   const flagCounts = { door_defect: 0, no_window: 0, foreign_storage: 0, no_key: 0 };
+  const defectCounts = {};
+  for (const d of APARTMENT_DEFECTS) defectCounts[d.id] = 0;
   const colorCounts = { red: 0, orange: 0, green: 0 };
   let apartmentsWithPhotos = 0;
   let totalPhotos = 0;
@@ -496,6 +501,9 @@ export async function localFetchBuildingApartments(buildingId) {
     for (const f of rec.flags) {
       if (flagCounts[f] !== undefined) flagCounts[f]++;
     }
+    for (const d of rec.defects || []) {
+      if (defectCounts[d] !== undefined) defectCounts[d]++;
+    }
     if (list.length > 0) apartmentsWithPhotos++;
     totalPhotos += list.length;
     const lastImg = [...list].reverse().find((p) => (p.mediaType || 'image') === 'image') || null;
@@ -507,6 +515,7 @@ export async function localFetchBuildingApartments(buildingId) {
       status: st,
       colorTag: ct,
       flags: rec.flags,
+      defects: rec.defects || [],
       doorDefectDetails: rec.doorDefectDetails,
       windowDetails: rec.windowDetails,
       storageInfo: rec.storageInfo,
@@ -532,6 +541,7 @@ export async function localFetchBuildingApartments(buildingId) {
       totalPhotos,
       statusCounts,
       flagCounts,
+      defectCounts,
       colorCounts,
     },
     apartments,
@@ -588,6 +598,8 @@ export async function localUpdateApartment(buildingId, aptNum, patch) {
   if (typeof patch.sealedAt === 'string') existing.sealedAt = patch.sealedAt;
   if (typeof patch.windowSashes === 'string') existing.windowSashes = patch.windowSashes;
   if (Array.isArray(patch.flags)) existing.flags = patch.flags;
+  if (Array.isArray(patch.flags)) existing.flags = patch.flags;
+  if (Array.isArray(patch.defects)) existing.defects = patch.defects;
   if (Array.isArray(patch.doorDefectDetails)) existing.doorDefectDetails = patch.doorDefectDetails;
   if (Array.isArray(patch.windowDetails)) existing.windowDetails = patch.windowDetails;
   if (patch.storageInfo && typeof patch.storageInfo === 'object') {
@@ -613,6 +625,7 @@ export async function localUpdateApartment(buildingId, aptNum, patch) {
     ['status', 'Статус'],
     ['colorTag', 'Выделение цветом'],
     ['flags', 'Флаги'],
+    ['defects', 'Дефекты'],
     ['note', 'Заметка'],
     ['inspector', 'Инспектор'],
     ['sealed', 'Опечатано'],
@@ -710,6 +723,13 @@ export async function localBatchUpdateApartments(buildingId, aptNumbers, patch) 
     }
     if (typeof patch.removeFlag === 'string' && patch.removeFlag) {
       existing.flags = existing.flags.filter((f) => f !== patch.removeFlag);
+    }
+    if (typeof patch.addDefect === 'string' && patch.addDefect) {
+      if (!Array.isArray(existing.defects)) existing.defects = [];
+      if (!existing.defects.includes(patch.addDefect)) existing.defects.push(patch.addDefect);
+    }
+    if (typeof patch.removeDefect === 'string' && patch.removeDefect) {
+      existing.defects = (existing.defects || []).filter((d) => d !== patch.removeDefect);
     }
     if (typeof patch.inspector === 'string' && patch.inspector) {
       existing.inspector = patch.inspector;
@@ -1295,6 +1315,7 @@ export async function localGetFlatExportFeed() {
         apartmentNumber: apt,
         status: meta.status,
         flags: meta.flags.map((f) => SPECIAL_FLAGS.find((sf) => sf.id === f)?.label || f),
+        defects: (meta.defects || []).map((d) => APARTMENT_DEFECTS.find((ad) => ad.id === d)?.label || d),
         doorDefectDetails: meta.doorDefectDetails,
         windowDetails: meta.windowDetails,
         storageMaterial: meta.storageInfo?.material || '',

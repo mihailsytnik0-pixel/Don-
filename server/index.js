@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import {
   BUILDINGS,
   APARTMENT_STATUSES,
+  APARTMENT_DEFECTS,
   SPECIAL_FLAGS,
   PHOTO_TAGS,
   ROOM_OPTIONS,
@@ -322,14 +323,12 @@ async function createApp() {
           'Квартира',
           'Статус',
           'Особые отметки',
-          'Детали двери',
-          'Детали окна',
+          'Дефект',
           'Чужой склад (материал)',
           'Чужой склад (чей)',
           'Срок освобождения',
           'Ключ у кого',
           'Опечатана',
-          'Проверяющий',
           'Дата осмотра',
           'Фото шт',
           'Примечание',
@@ -343,14 +342,12 @@ async function createApp() {
               r.apartmentNumber,
               r.status,
               r.flags.join(', '),
-              r.doorDefectDetails.join(', '),
-              r.windowDetails.join(', '),
+              (r.defects || []).join(', '),
               r.storageMaterial,
               r.storageOwner,
               r.storageDeadline,
               r.keyHolder,
               r.sealed ? 'Да' : 'Нет',
-              r.inspector,
               r.inspectedAt,
               r.photoCount,
               r.note,
@@ -620,6 +617,24 @@ async function createApp() {
             field: 'flags',
             oldValue: prevStr || 'нет',
             newValue: nextStr || 'нет',
+          });
+        }
+      }
+      if (Array.isArray(patch.defects)) {
+        const defectText = (arr = []) =>
+          arr.map((id) => APARTMENT_DEFECTS.find((d) => d.id === id)?.label || id).join(', ');
+        const prevDef = defectText(before.defects);
+        const nextDef = defectText(updated.defects);
+        if (prevDef !== nextDef) {
+          events.push({
+            ...req.actorInfo,
+            buildingId,
+            apartmentNumber: aptNum,
+            category: 'flag',
+            action: 'Изменены дефекты',
+            field: 'defects',
+            oldValue: prevDef || 'нет',
+            newValue: nextDef || 'нет',
           });
         }
       }

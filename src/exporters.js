@@ -15,6 +15,7 @@ import {
 } from 'docx';
 import { imageToJpegBytes } from './imageTools.js';
 import {
+  APARTMENT_DEFECTS,
   COLOR_HIGHLIGHTS,
   SPECIAL_FLAGS,
   STATUS_CONFIG,
@@ -39,23 +40,10 @@ function getFlagLabels(flags = []) {
     .join(', ');
 }
 
-function buildAptExtraDetails(apt) {
-  const parts = [];
-  if (apt.doorDefectDetails?.length) parts.push(`Дверь: ${apt.doorDefectDetails.join(', ')}`);
-  if (apt.windowDetails?.length) parts.push(`Окна: ${apt.windowDetails.join(', ')}`);
-  if (apt.windowSashes) parts.push(`Створок: ${apt.windowSashes}`);
-  if (apt.storageInfo?.material || apt.storageInfo?.owner) {
-    parts.push(
-      `Склад: ${[apt.storageInfo.material, apt.storageInfo.owner, apt.storageInfo.deadline]
-        .filter(Boolean)
-        .join(' / ')}`
-    );
-  }
-  if (apt.keyInfo?.holder) {
-    parts.push(`Ключ у: ${apt.keyInfo.holder}${apt.keyInfo.issuedAt ? ` (${apt.keyInfo.issuedAt})` : ''}`);
-  }
-  if (apt.sealed) parts.push(`Опечатана${apt.sealedAt ? ` (${apt.sealedAt})` : ''}`);
-  return parts.join('; ');
+function getDefectLabels(defects = []) {
+  return defects
+    .map((id) => APARTMENT_DEFECTS.find((d) => d.id === id)?.label || id)
+    .join(', ');
 }
 
 export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотчёт', apartments }) {
@@ -71,11 +59,8 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
     { header: 'Цвет', key: 'color', width: 13 },
     { header: 'Статус', key: 'status', width: 15 },
     { header: 'Особые отметки', key: 'flags', width: 24 },
-    { header: 'Детали (Дверь/Окно/Склад/Ключ)', key: 'details', width: 30 },
-    { header: 'Проверяющий', key: 'inspector', width: 16 },
-    { header: 'Зона', key: 'room', width: 13 },
+    { header: 'Дефект', key: 'defect', width: 32 },
     { header: 'Категория', key: 'tag', width: 16 },
-    { header: 'Подпись', key: 'caption', width: 30 },
     { header: 'Дата / EXIF / SHA-256', key: 'date', width: 26 },
     { header: 'Фото', key: 'photo', width: 28 },
   ];
@@ -88,7 +73,7 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
     const statusLabel = STATUS_CONFIG[apt.status]?.label || apt.status || 'Не начато';
     const colorLabel = COLOR_HIGHLIGHTS[apt.colorTag]?.label || '—';
     const flagsStr = getFlagLabels(apt.flags || []);
-    const detailsStr = buildAptExtraDetails(apt);
+    const defectsStr = getDefectLabels(apt.defects || []);
     const bName = apt.buildingName || apt.building?.name || `Корпус ${apt.buildingId}`;
     const floorNum = getApartmentFloor(
       apt.building || { id: apt.buildingId, from: 398, startFloor: 3, perFloor: 13 },
@@ -104,11 +89,8 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
         color: colorLabel,
         status: statusLabel,
         flags: flagsStr || '—',
-        details: detailsStr || '—',
-        inspector: apt.inspector || '—',
-        room: '—',
+        defect: defectsStr || '—',
         tag: '—',
-        caption: apt.note || 'Без фото',
         date: apt.inspectedAt || '—',
       };
       row.height = 24;
@@ -127,11 +109,8 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
         color: colorLabel,
         status: statusLabel,
         flags: flagsStr || '—',
-        details: detailsStr || '—',
-        inspector: apt.inspector || '—',
-        room: photo.room || 'Общее',
+        defect: defectsStr || '—',
         tag: photo.tag || 'Общий вид',
-        caption: photo.caption || '—',
         date: `${new Date(photo.createdAt).toLocaleString('ru-RU')}${exifStr}${shaStr}`,
       };
       row.alignment = { vertical: 'middle', wrapText: true };
@@ -148,7 +127,7 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
           const targetH = Math.min(130, Math.max(75, Math.round((height / width) * targetW)));
           row.height = Math.round(targetH * 0.78) + 8;
           ws.addImage(imageId, {
-            tl: { col: 12, row: rowIdx - 1 },
+            tl: { col: 9, row: rowIdx - 1 },
             ext: { width: targetW, height: targetH },
           });
         } catch {
@@ -283,7 +262,7 @@ async function buildWordDocBlob({ title, projectTitle, apartments, settingsOverr
     const bName = apt.buildingName || apt.building?.name || `Корпус ${apt.buildingId}`;
     const statusLabel = STATUS_CONFIG[apt.status]?.label || apt.status || 'Не начато';
     const flagsStr = getFlagLabels(apt.flags || []);
-    const extraDetails = buildAptExtraDetails(apt);
+    const defectsStr = getDefectLabels(apt.defects || []);
 
     children.push(
       new Paragraph({
@@ -295,7 +274,6 @@ async function buildWordDocBlob({ title, projectTitle, apartments, settingsOverr
 
     const infoParts = [`Статус: ${statusLabel}`];
     if (flagsStr) infoParts.push(`Особые отметки: ${flagsStr}`);
-    if (apt.inspector) infoParts.push(`Проверяющий: ${apt.inspector}`);
     if (apt.inspectedAt) infoParts.push(`Дата осмотра: ${apt.inspectedAt}`);
 
     children.push(
@@ -305,12 +283,12 @@ async function buildWordDocBlob({ title, projectTitle, apartments, settingsOverr
       })
     );
 
-    if (extraDetails) {
+    if (defectsStr) {
       children.push(
         new Paragraph({
           children: [
-            new TextRun({ text: 'Детали осмотра: ', bold: true, size: 18 }),
-            new TextRun({ text: extraDetails, size: 18 }),
+            new TextRun({ text: 'Дефект: ', bold: true, size: 18 }),
+            new TextRun({ text: defectsStr, size: 18 }),
           ],
           spacing: { after: 60 },
         })
@@ -377,16 +355,12 @@ async function buildWordDocBlob({ title, projectTitle, apartments, settingsOverr
           new Paragraph({
             children: [
               new TextRun({
-                text: `#${i + 1} · ${photo.room || 'Общее'} · ${photo.tag || 'Общий вид'}`,
+                text: `#${i + 1} · ${photo.tag || 'Общий вид'}`,
                 bold: true,
                 size: 18,
                 color: '1D4ED8',
               }),
             ],
-            spacing: { after: 60 },
-          }),
-          new Paragraph({
-            children: [new TextRun({ text: photo.caption || 'Без подписи', size: 20 })],
             spacing: { after: 60 },
           }),
           new Paragraph({

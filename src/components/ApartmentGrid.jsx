@@ -10,7 +10,6 @@ import {
   Grid3X3,
   ArrowRight,
   Image as ImageIcon,
-  MessageSquareText,
   Star,
   CheckSquare,
   Square,
@@ -27,6 +26,7 @@ import {
   updateApartment,
 } from '../api.js';
 import {
+  APARTMENT_DEFECTS,
   COLOR_HIGHLIGHTS,
   COLOR_HIGHLIGHT_LIST,
   SPECIAL_FLAGS,
@@ -73,6 +73,7 @@ export default function ApartmentGrid({
   const [selectedApts, setSelectedApts] = useState(new Set());
   const [bulkStatus, setBulkStatus] = useState('');
   const [bulkFlag, setBulkFlag] = useState('');
+  const [bulkDefect, setBulkDefect] = useState('');
   const [bulkColor, setBulkColor] = useState('');
   const [brushColor, setBrushColor] = useState(''); // '' | 'red' | 'orange' | 'green' | 'clear'
 
@@ -97,6 +98,9 @@ export default function ApartmentGrid({
       if (filter.startsWith('color:') && filter !== 'color:any') {
         if ((apt.colorTag || '') !== filter.slice(6)) return false;
       }
+      if (filter.startsWith('defect:')) {
+        if (!(apt.defects || []).includes(filter.slice(7))) return false;
+      }
       if (
         (filter === 'in_progress' || filter === 'issues' || filter === 'done') &&
         apt.status !== filter
@@ -114,7 +118,6 @@ export default function ApartmentGrid({
         `кв ${numStr}`.includes(q) ||
         `кв.${numStr}`.includes(q) ||
         (apt.note && apt.note.toLowerCase().includes(q)) ||
-        (apt.inspector && apt.inspector.toLowerCase().includes(q)) ||
         (apt.keyInfo?.holder && apt.keyInfo.holder.toLowerCase().includes(q)) ||
         (apt.storageInfo?.owner && apt.storageInfo.owner.toLowerCase().includes(q))
       );
@@ -146,6 +149,12 @@ export default function ApartmentGrid({
       return { apartments: Array.from(selectedApts), onlyWithPhotos: false };
     }
     if (filter.startsWith('color:')) {
+      return {
+        apartments: filteredApartments.map((a) => a.apartmentNumber),
+        onlyWithPhotos: false,
+      };
+    }
+    if (filter.startsWith('defect:')) {
       return {
         apartments: filteredApartments.map((a) => a.apartmentNumber),
         onlyWithPhotos: false,
@@ -225,8 +234,19 @@ export default function ApartmentGrid({
     if (bulkStatus) patch.status = bulkStatus;
     if (bulkFlag && mode === 'apply') patch.addFlag = bulkFlag;
     if (bulkFlag && mode === 'remove') patch.removeFlag = bulkFlag;
+    if (bulkDefect && mode === 'apply') patch.addDefect = bulkDefect;
+    if (bulkDefect && mode === 'remove') patch.removeDefect = bulkDefect;
     if (bulkColor) patch.colorTag = bulkColor;
-    if (!patch.status && !patch.addFlag && !patch.removeFlag && !patch.colorTag) return;
+    if (
+      !patch.status &&
+      !patch.addFlag &&
+      !patch.removeFlag &&
+      !patch.addDefect &&
+      !patch.removeDefect &&
+      !patch.colorTag
+    ) {
+      return;
+    }
     try {
       await batchUpdateApartments(building.id, Array.from(selectedApts), patch);
       addActivityLog('Массовое обновление', `${building.name}: ${selectedApts.size} кв.`);
@@ -284,6 +304,7 @@ export default function ApartmentGrid({
   if (!building) return null;
 
   const fc = stats?.flagCounts || {};
+  const dc = stats?.defectCounts || {};
   const cc = stats?.colorCounts || {
     red: apartments.filter((a) => a.colorTag === 'red').length,
     orange: apartments.filter((a) => a.colorTag === 'orange').length,
@@ -515,6 +536,30 @@ export default function ApartmentGrid({
 
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              Дефект:
+            </span>
+            {APARTMENT_DEFECTS.map((df) => {
+              const fid = `defect:${df.id}`;
+              const active = filter === fid;
+              const cnt =
+                dc[df.id] ?? apartments.filter((a) => (a.defects || []).includes(df.id)).length;
+              return (
+                <button
+                  key={df.id}
+                  type="button"
+                  onClick={() => setFilter(active ? 'all' : fid)}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                    active ? df.activeBtn : df.badgeClass
+                  }`}
+                >
+                  {df.label} ({cnt})
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
               Фильтр по цвету:
             </span>
             {COLOR_HIGHLIGHT_LIST.map((ch) => {
@@ -664,6 +709,18 @@ export default function ApartmentGrid({
                   </option>
                 ))}
               </select>
+              <select
+                value={bulkDefect}
+                onChange={(e) => setBulkDefect(e.target.value)}
+                className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-xs"
+              >
+                <option value="">Дефект (не менять)</option>
+                {APARTMENT_DEFECTS.map((df) => (
+                  <option key={df.id} value={df.id}>
+                    {df.label}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
                 onClick={() => handleBatchApply('apply')}
@@ -671,13 +728,13 @@ export default function ApartmentGrid({
               >
                 Применить
               </button>
-              {bulkFlag && (
+              {(bulkFlag || bulkDefect) && (
                 <button
                   type="button"
                   onClick={() => handleBatchApply('remove')}
                   className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
                 >
-                  Снять отметку
+                  Снять отметку/дефект
                 </button>
               )}
             </div>
@@ -895,6 +952,21 @@ export default function ApartmentGrid({
                         })}
                       </div>
                     )}
+                    {(apt.defects || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {apt.defects.map((did) => {
+                          const df = APARTMENT_DEFECTS.find((x) => x.id === did);
+                          return (
+                            <span
+                              key={did}
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${df?.badgeClass || ''}`}
+                            >
+                              {df?.short || df?.label || did}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
@@ -902,12 +974,6 @@ export default function ApartmentGrid({
                       {getApartmentFloor(building, apt.apartmentNumber)} эт. ·{' '}
                       {hasPhotos ? pluralizePhotos(apt.photoCount) : 'Нет фото'}
                     </span>
-                    {hasPhotos && (
-                      <span className="inline-flex items-center gap-0.5 text-slate-500">
-                        <MessageSquareText className="h-3 w-3" />
-                        {apt.captionedCount}/{apt.photoCount}
-                      </span>
-                    )}
                   </div>
                 </div>
               </div>
@@ -925,6 +991,7 @@ export default function ApartmentGrid({
                   <th className="px-4 py-3">Цвет</th>
                   <th className="px-4 py-3">Статус</th>
                   <th className="px-4 py-3">Особые отметки</th>
+                  <th className="px-4 py-3">Дефект</th>
                   <th className="px-4 py-3">Фото</th>
                   <th className="px-4 py-3">Примечание</th>
                   <th className="px-4 py-3 text-right">Действие</th>
@@ -1018,9 +1085,22 @@ export default function ApartmentGrid({
                           })}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-slate-700">
-                        {apt.photoCount} ({apt.captionedCount} подп.)
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-1">
+                          {(apt.defects || []).map((did) => {
+                            const df = APARTMENT_DEFECTS.find((x) => x.id === did);
+                            return (
+                              <span
+                                key={did}
+                                className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${df?.badgeClass || ''}`}
+                              >
+                                {df?.label || did}
+                              </span>
+                            );
+                          })}
+                        </div>
                       </td>
+                      <td className="px-4 py-3 text-slate-700">{apt.photoCount}</td>
                       <td className="max-w-xs truncate px-4 py-3 text-slate-500">
                         {apt.note || '—'}
                       </td>

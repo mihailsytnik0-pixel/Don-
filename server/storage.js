@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
+  APARTMENT_DEFECTS,
   BUILDINGS,
   SPECIAL_FLAGS,
   STORAGE_DIR,
@@ -43,6 +44,7 @@ function defaultMeta(buildingId, aptNumber) {
     status: 'not_started',
     colorTag: '',
     flags: [],
+    defects: [],
     doorDefectDetails: [],
     windowDetails: [],
     windowSashes: '',
@@ -91,6 +93,7 @@ export async function readApartmentMeta(buildingId, aptNumber) {
       ...def,
       ...parsed,
       flags: Array.isArray(parsed.flags) ? parsed.flags : [],
+      defects: Array.isArray(parsed.defects) ? parsed.defects : [],
       doorDefectDetails: Array.isArray(parsed.doorDefectDetails) ? parsed.doorDefectDetails : [],
       windowDetails: Array.isArray(parsed.windowDetails) ? parsed.windowDetails : [],
       storageInfo: { ...def.storageInfo, ...(parsed.storageInfo || {}) },
@@ -154,6 +157,8 @@ export async function getBuildingSummary(buildingId) {
   let apartmentsWithPhotos = 0;
   const statusCounts = { not_started: 0, in_progress: 0, issues: 0, done: 0 };
   const flagCounts = { door_defect: 0, no_window: 0, foreign_storage: 0, no_key: 0 };
+  const defectCounts = {};
+  for (const d of APARTMENT_DEFECTS) defectCounts[d.id] = 0;
   const colorCounts = { red: 0, orange: 0, green: 0 };
 
   for (let apt = b.from; apt <= b.to; apt++) {
@@ -168,6 +173,9 @@ export async function getBuildingSummary(buildingId) {
     for (const f of meta.flags) {
       if (flagCounts[f] !== undefined) flagCounts[f]++;
     }
+    for (const d of meta.defects || []) {
+      if (defectCounts[d] !== undefined) defectCounts[d]++;
+    }
     const lastImg = [...meta.photos].reverse().find((p) => (p.mediaType || 'image') === 'image') || null;
 
     apartments.push({
@@ -177,6 +185,7 @@ export async function getBuildingSummary(buildingId) {
       status: st,
       colorTag: ct,
       flags: meta.flags,
+      defects: meta.defects || [],
       doorDefectDetails: meta.doorDefectDetails,
       windowDetails: meta.windowDetails,
       storageInfo: meta.storageInfo,
@@ -204,6 +213,7 @@ export async function getBuildingSummary(buildingId) {
       totalPhotos,
       statusCounts,
       flagCounts,
+      defectCounts,
       colorCounts,
     },
     apartments,
@@ -241,6 +251,7 @@ export async function updateApartmentInfo(buildingId, aptNumber, patch) {
     if (typeof patch.sealedAt === 'string') meta.sealedAt = patch.sealedAt;
     if (typeof patch.windowSashes === 'string') meta.windowSashes = patch.windowSashes;
     if (Array.isArray(patch.flags)) meta.flags = patch.flags;
+    if (Array.isArray(patch.defects)) meta.defects = patch.defects;
     if (Array.isArray(patch.doorDefectDetails)) meta.doorDefectDetails = patch.doorDefectDetails;
     if (Array.isArray(patch.windowDetails)) meta.windowDetails = patch.windowDetails;
     if (patch.storageInfo && typeof patch.storageInfo === 'object') {
@@ -304,6 +315,13 @@ export async function batchUpdateApartments(buildingId, aptNumbers, patch) {
       }
       if (typeof patch.removeFlag === 'string' && patch.removeFlag) {
         meta.flags = meta.flags.filter((f) => f !== patch.removeFlag);
+      }
+      if (typeof patch.addDefect === 'string' && patch.addDefect) {
+        if (!Array.isArray(meta.defects)) meta.defects = [];
+        if (!meta.defects.includes(patch.addDefect)) meta.defects.push(patch.addDefect);
+      }
+      if (typeof patch.removeDefect === 'string' && patch.removeDefect) {
+        meta.defects = (meta.defects || []).filter((d) => d !== patch.removeDefect);
       }
       if (typeof patch.inspector === 'string' && patch.inspector) {
         meta.inspector = patch.inspector;
@@ -883,6 +901,7 @@ export async function getFlatExportFeed() {
         status: meta.status,
         colorTag: meta.colorTag || '',
         flags: meta.flags.map((f) => SPECIAL_FLAGS.find((sf) => sf.id === f)?.label || f),
+        defects: (meta.defects || []).map((d) => APARTMENT_DEFECTS.find((ad) => ad.id === d)?.label || d),
         doorDefectDetails: meta.doorDefectDetails,
         windowDetails: meta.windowDetails,
         storageMaterial: meta.storageInfo?.material || '',
