@@ -25,6 +25,51 @@ export const STATUS_CONFIG = {
   },
 };
 
+export const COLOR_HIGHLIGHTS = {
+  red: {
+    id: 'red',
+    label: 'Красный',
+    dot: 'bg-red-500',
+    ring: 'ring-2 ring-red-500 border-red-400',
+    cardClass: 'border-red-400 bg-red-50/80 ring-1 ring-red-300',
+    rowClass: 'bg-red-50/75 hover:bg-red-100/70',
+    chessClass: 'bg-red-100 hover:bg-red-200 border-red-500 text-red-950 ring-1 ring-red-400',
+    badgeClass: 'bg-red-100 text-red-800 border-red-300',
+    activeBtn: 'bg-red-600 text-white border-red-600 shadow-xs',
+    filterBtn: 'border-red-300 bg-red-50 text-red-800 hover:bg-red-100',
+  },
+  orange: {
+    id: 'orange',
+    label: 'Оранжевый',
+    dot: 'bg-orange-500',
+    ring: 'ring-2 ring-orange-500 border-orange-400',
+    cardClass: 'border-orange-400 bg-orange-50/80 ring-1 ring-orange-300',
+    rowClass: 'bg-orange-50/75 hover:bg-orange-100/70',
+    chessClass: 'bg-orange-100 hover:bg-orange-200 border-orange-500 text-orange-950 ring-1 ring-orange-400',
+    badgeClass: 'bg-orange-100 text-orange-800 border-orange-300',
+    activeBtn: 'bg-orange-500 text-white border-orange-500 shadow-xs',
+    filterBtn: 'border-orange-300 bg-orange-50 text-orange-800 hover:bg-orange-100',
+  },
+  green: {
+    id: 'green',
+    label: 'Зелёный',
+    dot: 'bg-emerald-500',
+    ring: 'ring-2 ring-emerald-500 border-emerald-400',
+    cardClass: 'border-emerald-400 bg-emerald-50/80 ring-1 ring-emerald-300',
+    rowClass: 'bg-emerald-50/75 hover:bg-emerald-100/70',
+    chessClass: 'bg-emerald-100 hover:bg-emerald-200 border-emerald-500 text-emerald-950 ring-1 ring-emerald-400',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    activeBtn: 'bg-emerald-600 text-white border-emerald-600 shadow-xs',
+    filterBtn: 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100',
+  },
+};
+
+export const COLOR_HIGHLIGHT_LIST = [
+  COLOR_HIGHLIGHTS.red,
+  COLOR_HIGHLIGHTS.orange,
+  COLOR_HIGHLIGHTS.green,
+];
+
 export const SPECIAL_FLAGS = [
   {
     id: 'door_defect',

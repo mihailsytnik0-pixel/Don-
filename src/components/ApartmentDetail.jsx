@@ -70,6 +70,8 @@ import {
 } from '../imageTools.js';
 import { analyzeImageQuality, computeFileSha256, parseImageExif } from '../exifTools.js';
 import {
+  COLOR_HIGHLIGHTS,
+  COLOR_HIGHLIGHT_LIST,
   DOOR_DEFECT_DETAILS,
   ROOM_OPTIONS,
   SPECIAL_FLAGS,
@@ -615,6 +617,7 @@ export default function ApartmentDetail({
   const checklistItems = settings?.checklistItems || [];
 
   const [status, setStatus] = useState(apartment.status || 'not_started');
+  const [colorTag, setColorTag] = useState(apartment.colorTag || '');
   const [flags, setFlags] = useState(apartment.flags || []);
   const [doorDefectDetails, setDoorDefectDetails] = useState(apartment.doorDefectDetails || []);
   const [windowDetails, setWindowDetails] = useState(apartment.windowDetails || []);
@@ -671,6 +674,7 @@ export default function ApartmentDetail({
 
   useEffect(() => {
     setStatus(apartment.status || 'not_started');
+    setColorTag(apartment.colorTag || '');
     setFlags(apartment.flags || []);
     setDoorDefectDetails(apartment.doorDefectDetails || []);
     setWindowDetails(apartment.windowDetails || []);
@@ -1279,8 +1283,49 @@ export default function ApartmentDetail({
           </div>
         </div>
 
-        {/* Special Flags + Seal button */}
+        {/* Color Highlight + Special Flags + Seal button */}
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
+          <span className="text-xs font-semibold text-slate-500">Выделение цветом:</span>
+          {COLOR_HIGHLIGHT_LIST.map((ch) => {
+            const active = colorTag === ch.id;
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                disabled={!perms.canEditMeta}
+                onClick={() => {
+                  const next = active ? '' : ch.id;
+                  setColorTag(next);
+                  patchApt(
+                    { colorTag: next },
+                    next ? `Цвет: ${ch.label}` : 'Снято выделение цветом'
+                  );
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${
+                  active ? ch.activeBtn : ch.filterBtn
+                }`}
+              >
+                <span className={`h-2.5 w-2.5 rounded-full ${active ? 'bg-white' : ch.dot}`} />
+                {ch.label}
+              </button>
+            );
+          })}
+          {colorTag && perms.canEditMeta && (
+            <button
+              type="button"
+              onClick={() => {
+                setColorTag('');
+                patchApt({ colorTag: '' }, 'Снято выделение цветом');
+              }}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+            >
+              Снять цвет
+            </button>
+          )}
+        </div>
+
+        {/* Special Flags + Seal button */}
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
           <span className="text-xs font-semibold text-slate-500">Особые отметки:</span>
           {SPECIAL_FLAGS.map((sf, idx) => {
             const active = flags.includes(sf.id);

@@ -582,6 +582,19 @@ async function createApp() {
       const updated = await updateApartmentInfo(buildingId, aptNum, patch);
 
       const events = [];
+      const colorLabels = { red: 'Красный', orange: 'Оранжевый', green: 'Зелёный', '': 'Без цвета' };
+      if (typeof patch.colorTag === 'string' && updated.colorTag !== (before.colorTag || '')) {
+        events.push({
+          ...req.actorInfo,
+          buildingId,
+          apartmentNumber: aptNum,
+          category: 'meta',
+          action: 'Изменено выделение цветом',
+          field: 'colorTag',
+          oldValue: colorLabels[before.colorTag || ''] || 'Без цвета',
+          newValue: colorLabels[updated.colorTag || ''] || 'Без цвета',
+        });
+      }
       if (typeof patch.status === 'string' && patch.status !== before.status) {
         events.push({
           ...req.actorInfo,
