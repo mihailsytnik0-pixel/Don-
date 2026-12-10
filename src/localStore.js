@@ -1655,6 +1655,31 @@ export async function localClearAllPhotos() {
   objectUrlCache.clear();
 }
 
+export async function localResetAllData() {
+  const db = await openDB();
+  const tx = db.transaction(
+    [STORE_APTS, STORE_PHOTOS, STORE_TRASH, STORE_QUEUE, STORE_CHANGELOG],
+    'readwrite'
+  );
+  tx.objectStore(STORE_APTS).clear();
+  tx.objectStore(STORE_PHOTOS).clear();
+  tx.objectStore(STORE_TRASH).clear();
+  tx.objectStore(STORE_QUEUE).clear();
+  tx.objectStore(STORE_CHANGELOG).clear();
+  await txDone(tx);
+  for (const url of objectUrlCache.values()) {
+    URL.revokeObjectURL(url);
+  }
+  objectUrlCache.clear();
+  try {
+    localStorage.removeItem('don_recent_apts_v1');
+    localStorage.removeItem('don_activity_log_v1');
+    localStorage.removeItem('don_flag_history_v1');
+  } catch {
+    // ignore
+  }
+}
+
 export async function localEnqueueOfflineOp(op) {
   const db = await openDB();
   const tx = db.transaction([STORE_QUEUE], 'readwrite');

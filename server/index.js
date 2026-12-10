@@ -268,6 +268,22 @@ async function createApp() {
     res.json({ ok: true });
   });
 
+  app.post('/api/reset-all', async (req, res) => {
+    if (!(await requireOwner(req, res))) return;
+    try {
+      const entries = await fsp.readdir(STORAGE_DIR, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.name === 'owner_config.json') continue;
+        await fsp.rm(path.join(STORAGE_DIR, entry.name), { recursive: true, force: true });
+      }
+      await clearChangeLog();
+      await initializeStorageFolders();
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   app.get('/api/search', async (req, res) => {
     try {
       const data = await searchAll(req.query.q, req.query.dateRange);
