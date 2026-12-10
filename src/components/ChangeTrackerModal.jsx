@@ -288,10 +288,8 @@ export default function ChangeTrackerModal({
             onChange={(e) => setBuildingFilter(e.target.value)}
             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs"
           >
-            <option value="">Все корпуса</option>
-            <option value="1">Корпус 1</option>
-            <option value="2">Корпус 2</option>
-            <option value="3">Корпус 3</option>
+            <option value="">Весь корпус</option>
+            <option value="3">Корпус 2.2</option>
           </select>
 
           <input
@@ -403,7 +401,7 @@ export default function ChangeTrackerModal({
                           }}
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold border border-blue-200"
                         >
-                          К{item.buildingId} · Кв. №{item.apartmentNumber}
+                          К{Number(item.buildingId) === 3 ? '2.2' : item.buildingId} · Кв. №{item.apartmentNumber}
                         </button>
                       ) : null}
                       <span className="text-[11px] text-slate-400">

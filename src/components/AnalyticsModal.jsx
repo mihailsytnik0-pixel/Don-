@@ -119,7 +119,7 @@ export default function AnalyticsModal({ activeBuildingId, settings, onClose }) 
         <div className="flex-1 overflow-y-auto p-5">
           {loading ? (
             <div className="py-12 text-center text-sm text-slate-500">
-              Расчёт аналитики по 614 квартирам...
+              Расчёт аналитики по 217 квартирам (Корпус 2.2)...
             </div>
           ) : (
             <>
@@ -421,7 +421,7 @@ export default function AnalyticsModal({ activeBuildingId, settings, onClose }) 
                       Выгрузка для Power BI, Google Таблиц и 1С
                     </h4>
                     <p className="text-xs text-slate-500">
-                      Плоская таблица по всем 614 квартирам со статусами, деталями дверей/окон/складов и счётчиками фото.
+                      Плоская таблица по всем 217 квартирам (Корпус 2.2) со статусами, цветами, деталями дверей/окон/складов и счётчиками фото.
                     </p>
                     <div className="flex flex-wrap gap-2">
                       <button

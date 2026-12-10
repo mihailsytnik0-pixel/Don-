@@ -16,6 +16,9 @@ import {
   Square,
   FileSpreadsheet,
   FileText,
+  Paintbrush,
+  Eraser,
+  Check,
 } from 'lucide-react';
 import {
   batchUpdateApartments,
@@ -68,6 +71,7 @@ export default function ApartmentGrid({
   const [bulkStatus, setBulkStatus] = useState('');
   const [bulkFlag, setBulkFlag] = useState('');
   const [bulkColor, setBulkColor] = useState('');
+  const [brushColor, setBrushColor] = useState(''); // '' | 'red' | 'orange' | 'green' | 'clear'
 
   const canEditMeta = permissions ? permissions.canEditMeta : !settings?.readOnlyMode;
 
@@ -242,6 +246,31 @@ export default function ApartmentGrid({
     }
   };
 
+  const handleAptClick = async (apt) => {
+    if (brushColor && canEditMeta) {
+      const targetColor =
+        brushColor === 'clear' || apt.colorTag === brushColor ? '' : brushColor;
+      try {
+        await updateApartment(building.id, apt.apartmentNumber, { colorTag: targetColor });
+        addActivityLog(
+          targetColor
+            ? `Кисть цвета: ${COLOR_HIGHLIGHTS[targetColor]?.label}`
+            : 'Снято выделение цветом',
+          `${building.name}, Кв. №${apt.apartmentNumber}`
+        );
+        await onRefresh();
+      } catch (err) {
+        alert(err.message);
+      }
+      return;
+    }
+    if (selectMode) {
+      toggleSelectApt(apt.apartmentNumber);
+      return;
+    }
+    onOpenApartment(apt.apartmentNumber);
+  };
+
   if (!building) return null;
 
   const fc = stats?.flagCounts || {};
@@ -270,6 +299,24 @@ export default function ApartmentGrid({
               Готово: <strong className="text-emerald-700">{stats?.statusCounts?.done || 0}</strong> ·{' '}
               Замечания: <strong className="text-amber-700">{stats?.statusCounts?.issues || 0}</strong>
             </p>
+            {(cc.red > 0 || cc.orange > 0 || cc.green > 0) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-slate-400">Цвета:</span>
+                {COLOR_HIGHLIGHT_LIST.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setFilter(filter === `color:${c.id}` ? 'all' : `color:${c.id}`)}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition ${
+                      filter === `color:${c.id}` ? c.activeBtn : c.filterBtn
+                    }`}
+                  >
+                    <span className={`h-2 w-2 rounded-full ${filter === `color:${c.id}` ? 'bg-white' : c.dot}`} />
+                    {c.label}: {cc[c.id] || 0}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -444,7 +491,7 @@ export default function ApartmentGrid({
 
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-              Выделение цветом:
+              Фильтр по цвету:
             </span>
             {COLOR_HIGHLIGHT_LIST.map((ch) => {
               const fid = `color:${ch.id}`;
@@ -477,6 +524,70 @@ export default function ApartmentGrid({
               Все выделенные ({(cc.red || 0) + (cc.orange || 0) + (cc.green || 0)})
             </button>
           </div>
+
+          {canEditMeta && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/90 px-3 py-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-slate-600 mr-1">
+                <Paintbrush className="h-3.5 w-3.5 text-blue-600" />
+                Кисть (красить в 1 клик):
+              </span>
+              {COLOR_HIGHLIGHT_LIST.map((ch) => {
+                const active = brushColor === ch.id;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => {
+                      setBrushColor(active ? '' : ch.id);
+                      if (!active) setSelectMode(false);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                      active
+                        ? `${ch.activeBtn} ring-2 ring-offset-1 ring-slate-900/20`
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span
+                      className={`h-3 w-3 rounded-full border border-white/60 ${
+                        active ? 'bg-white' : ch.dot
+                      }`}
+                    />
+                    {ch.label}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  setBrushColor(brushColor === 'clear' ? '' : 'clear');
+                  if (brushColor !== 'clear') setSelectMode(false);
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  brushColor === 'clear'
+                    ? 'border-slate-800 bg-slate-800 text-white'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Eraser className="h-3.5 w-3.5" />
+                Стереть цвет
+              </button>
+              {brushColor && (
+                <button
+                  type="button"
+                  onClick={() => setBrushColor('')}
+                  className="ml-auto rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  Готово (выкл. кисть)
+                </button>
+              )}
+            </div>
+          )}
+
+          {brushColor && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-900">
+              Режим кисти активен ({brushColor === 'clear' ? 'Снятие цвета' : COLOR_HIGHLIGHTS[brushColor]?.label}): нажимайте на любые квартиры в сетке, шахматке или таблице — цвет применится мгновенно, папка не откроется.
+            </div>
+          )}
         </div>
 
         {/* Mass Selection Toolbar */}
@@ -590,18 +701,16 @@ export default function ApartmentGrid({
                       <button
                         key={apt.apartmentNumber}
                         type="button"
-                        onClick={() =>
-                          selectMode
-                            ? toggleSelectApt(apt.apartmentNumber)
-                            : onOpenApartment(apt.apartmentNumber)
-                        }
+                        onClick={() => handleAptClick(apt)}
                         className={`relative flex min-w-[76px] flex-col rounded-lg border px-2 py-1.5 text-left transition ${
-                          isSel ? 'ring-2 ring-blue-600' : ''
-                        } ${ch ? ch.chessClass : st.cellBg}`}
+                          brushColor ? 'cursor-crosshair hover:scale-[1.03]' : ''
+                        } ${isSel ? 'ring-2 ring-blue-600' : ''} ${
+                          ch ? ch.chessClass : st.cellBg
+                        }`}
                       >
                         <div className="flex items-center justify-between gap-1 text-xs font-bold">
                           <span className="inline-flex items-center gap-1">
-                            {ch && <span className={`h-2 w-2 rounded-full ${ch.dot}`} />}
+                            {ch && <span className={`h-2.5 w-2.5 rounded-full ${ch.dot}`} />}
                             Кв.{apt.apartmentNumber}
                           </span>
                           {apt.photoCount > 0 && (
@@ -646,20 +755,16 @@ export default function ApartmentGrid({
                 key={`${apt.buildingId}-${apt.apartmentNumber}`}
                 role="button"
                 tabIndex={0}
-                onClick={() =>
-                  selectMode
-                    ? toggleSelectApt(apt.apartmentNumber)
-                    : onOpenApartment(apt.apartmentNumber)
-                }
+                onClick={() => handleAptClick(apt)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    selectMode
-                      ? toggleSelectApt(apt.apartmentNumber)
-                      : onOpenApartment(apt.apartmentNumber);
+                    handleAptClick(apt);
                   }
                 }}
-                className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border text-left transition hover:-translate-y-0.5 hover:shadow-md ${
+                className={`group flex flex-col overflow-hidden rounded-xl border text-left transition hover:-translate-y-0.5 hover:shadow-md ${
+                  brushColor ? 'cursor-crosshair' : 'cursor-pointer'
+                } ${
                   isSel
                     ? 'border-blue-600 ring-2 ring-blue-600/30 bg-white'
                     : ch
@@ -669,6 +774,7 @@ export default function ApartmentGrid({
                         : 'border-slate-200 bg-white hover:border-slate-300'
                 }`}
               >
+                {ch && <div className={`h-1.5 w-full ${ch.dot}`} />}
                 <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100">
                   {apt.coverPhotoUrl ? (
                     <img
@@ -690,14 +796,15 @@ export default function ApartmentGrid({
                         {isSel ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
                       </span>
                     )}
-                    <span className="rounded-md bg-slate-900/75 px-2 py-0.5 text-xs font-bold text-white backdrop-blur-xs">
+                    <span className="rounded-md bg-slate-900/80 px-2 py-0.5 text-xs font-bold text-white backdrop-blur-xs">
                       Кв. {apt.apartmentNumber}
                     </span>
                     {ch && (
                       <span
-                        className={`h-3 w-3 rounded-full border border-white shadow ${ch.dot}`}
-                        title={`Цвет: ${ch.label}`}
-                      />
+                        className={`rounded-md border border-white/80 px-1.5 py-0.5 text-[10px] font-bold text-white shadow ${ch.dot}`}
+                      >
+                        {ch.label}
+                      </span>
                     )}
                   </div>
 
@@ -724,7 +831,7 @@ export default function ApartmentGrid({
                       </span>
 
                       {canEditMeta && (
-                        <div className="flex items-center gap-1" title="Выделить цветом">
+                        <div className="flex items-center gap-1" title="Быстро выделить цветом">
                           {COLOR_HIGHLIGHT_LIST.map((c) => {
                             const active = apt.colorTag === c.id;
                             return (
@@ -733,12 +840,14 @@ export default function ApartmentGrid({
                                 type="button"
                                 onClick={(e) => handleQuickColor(e, apt, c.id)}
                                 title={active ? `Снять: ${c.label}` : c.label}
-                                className={`h-3.5 w-3.5 rounded-full border transition ${c.dot} ${
+                                className={`flex h-5 w-5 items-center justify-center rounded-full border transition ${c.dot} ${
                                   active
-                                    ? 'scale-110 border-slate-900 ring-2 ring-slate-900/25'
-                                    : 'border-white/90 opacity-45 hover:opacity-100'
+                                    ? 'scale-110 border-slate-900 text-white ring-2 ring-slate-900/25'
+                                    : 'border-white/90 text-transparent opacity-50 hover:scale-105 hover:opacity-100'
                                 }`}
-                              />
+                              >
+                                {active && <Check className="h-3 w-3 stroke-[3]" />}
+                              </button>
                             );
                           })}
                         </div>
@@ -800,12 +909,8 @@ export default function ApartmentGrid({
                   return (
                     <tr
                       key={`${apt.buildingId}-${apt.apartmentNumber}`}
-                      onClick={() =>
-                        selectMode
-                          ? toggleSelectApt(apt.apartmentNumber)
-                          : onOpenApartment(apt.apartmentNumber)
-                      }
-                      className={`cursor-pointer transition ${
+                      onClick={() => handleAptClick(apt)}
+                      className={`transition ${brushColor ? 'cursor-crosshair' : 'cursor-pointer'} ${
                         ch ? ch.rowClass : 'hover:bg-blue-50/40'
                       }`}
                     >
@@ -836,12 +941,14 @@ export default function ApartmentGrid({
                                   type="button"
                                   onClick={(e) => handleQuickColor(e, apt, c.id)}
                                   title={active ? `Снять: ${c.label}` : c.label}
-                                  className={`h-4 w-4 rounded-full border transition ${c.dot} ${
+                                  className={`flex h-5 w-5 items-center justify-center rounded-full border transition ${c.dot} ${
                                     active
-                                      ? 'scale-110 border-slate-900 ring-2 ring-slate-900/25'
-                                      : 'border-slate-200 opacity-35 hover:opacity-100'
+                                      ? 'scale-110 border-slate-900 text-white ring-2 ring-slate-900/25'
+                                      : 'border-slate-200 text-transparent opacity-40 hover:opacity-100'
                                   }`}
-                                />
+                                >
+                                  {active && <Check className="h-3 w-3 stroke-[3]" />}
+                                </button>
                               );
                             })}
                           </div>

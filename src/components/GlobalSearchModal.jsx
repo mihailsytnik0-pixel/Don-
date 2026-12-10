@@ -4,8 +4,6 @@ import { searchAll } from '../api.js';
 import { SPECIAL_FLAGS, STATUS_CONFIG } from '../utils.js';
 
 function resolveBuildingByApt(aptNum) {
-  if (aptNum >= 1 && aptNum <= 224) return 1;
-  if (aptNum >= 225 && aptNum <= 397) return 2;
   if (aptNum >= 398 && aptNum <= 614) return 3;
   return null;
 }
@@ -42,7 +40,7 @@ export default function GlobalSearchModal({ onClose, onJumpToApartment }) {
     const num = Number(quickApt.replace(/\D/g, ''));
     const bId = resolveBuildingByApt(num);
     if (!bId) {
-      alert('Введите номер квартиры от 1 до 614');
+      alert('Введите номер квартиры от 398 до 614 (Корпус 2.2)');
       return;
     }
     onJumpToApartment(bId, num);
@@ -104,11 +102,11 @@ export default function GlobalSearchModal({ onClose, onJumpToApartment }) {
           <span className="text-xs font-semibold text-slate-600">Открыть Кв. №:</span>
           <input
             type="number"
-            min={1}
+            min={398}
             max={614}
             value={quickApt}
             onChange={(e) => setQuickApt(e.target.value)}
-            placeholder="1–614"
+            placeholder="398–614"
             className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900"
           />
           <button

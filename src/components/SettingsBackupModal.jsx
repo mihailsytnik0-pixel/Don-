@@ -596,7 +596,7 @@ export default function SettingsBackupModal({ settings, onSaveSettings, onRefres
                 >
                   <Download className="h-5 w-5 text-blue-600" />
                   <span className="text-sm font-bold text-slate-900">Скачать бэкап (.json)</span>
-                  <span className="text-xs text-slate-600">Все 614 папок и фото в 1 файле.</span>
+                  <span className="text-xs text-slate-600">Все 217 папок и фото в 1 файле.</span>
                 </button>
 
                 <button

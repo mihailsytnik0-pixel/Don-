@@ -9,9 +9,7 @@ import {
 } from './utils.js';
 
 export const BUILDINGS = [
-  { id: 1, name: 'Корпус 1', shortName: '1 корпус', from: 1, to: 224 },
-  { id: 2, name: 'Корпус 2', shortName: '2 корпус', from: 225, to: 397 },
-  { id: 3, name: 'Корпус 3', shortName: '3 корпус', from: 398, to: 614 },
+  { id: 3, name: 'Корпус 2.2', shortName: 'Корпус 2.2', from: 398, to: 614 },
 ];
 
 export const APARTMENT_STATUSES = [
@@ -427,6 +425,7 @@ export async function localFetchOverview() {
   const buildings = BUILDINGS.map((b) => {
     const statusCounts = { not_started: 0, in_progress: 0, issues: 0, done: 0 };
     const flagCounts = { door_defect: 0, no_window: 0, foreign_storage: 0, no_key: 0 };
+    const colorCounts = { red: 0, orange: 0, green: 0 };
     let apartmentsWithPhotos = 0;
     let totalPhotos = 0;
 
@@ -438,6 +437,7 @@ export async function localFetchOverview() {
       totalPhotos += list.length;
       const st = rec?.status && statusCounts[rec.status] !== undefined ? rec.status : 'not_started';
       statusCounts[st]++;
+      if (rec?.colorTag && colorCounts[rec.colorTag] !== undefined) colorCounts[rec.colorTag]++;
       for (const f of rec?.flags || []) {
         if (flagCounts[f] !== undefined) flagCounts[f]++;
       }
@@ -451,6 +451,7 @@ export async function localFetchOverview() {
         totalPhotos,
         statusCounts,
         flagCounts,
+        colorCounts,
       },
     };
   });
