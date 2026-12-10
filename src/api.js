@@ -33,6 +33,7 @@ import {
   localImportBackupJson,
   localMergeBackupJson,
   localClearAllPhotos,
+  localResetAllData,
   localEnqueueOfflineOp,
   localGetOfflineQueue,
   localRemoveOfflineOp,
@@ -643,6 +644,19 @@ export async function mergeBackup(file) {
 
 export async function clearLocalPhotos() {
   return localClearAllPhotos();
+}
+
+export async function resetAllData() {
+  await localResetAllData();
+  const mode = await detectMode();
+  if (mode === 'server') {
+    const res = await apiFetch('/api/reset-all', { method: 'POST' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Не удалось очистить данные на сервере');
+    }
+  }
+  return { ok: true };
 }
 
 export async function pushCloudBackup(cloudConfig) {

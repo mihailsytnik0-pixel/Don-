@@ -24,6 +24,7 @@ import {
   mergeBackup,
   purgeTrashedPhoto,
   pushCloudBackup,
+  resetAllData,
   resetApiModeDetection,
   restoreTrashedPhoto,
   syncOfflineQueue,
@@ -150,6 +151,31 @@ export default function SettingsBackupModal({ settings, onSaveSettings, onRefres
         setStorageUsage(await navigator.storage.estimate());
       }
       alert('Фотографии очищены.');
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetAllData = async () => {
+    if (
+      !window.confirm(
+        'ВНИМАНИЕ! Удалить ВСЕ данные: фото, статусы, дефекты, заметки, комментарии, корзину и трекер изменений? Это действие необратимо.'
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await resetAllData();
+      setLogs([]);
+      setTrashItems([]);
+      await onRefreshAll();
+      if (navigator.storage?.estimate) {
+        setStorageUsage(await navigator.storage.estimate());
+      }
+      alert('Все данные сайта полностью очищены.');
     } catch (err) {
       alert(err.message);
     } finally {
@@ -660,19 +686,30 @@ export default function SettingsBackupModal({ settings, onSaveSettings, onRefres
                 )}
 
                 {form.userRole === 'admin' && (
-                  <div className="flex items-center justify-between pt-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                     <p className="text-xs text-slate-500">
                       Перед очисткой обязательно сохраните JSON-бэкап или скачайте общий ZIP.
                     </p>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleClearPhotos}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Очистить фото
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleClearPhotos}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Очистить фото
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleResetAllData}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Очистить ВСЕ данные
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
