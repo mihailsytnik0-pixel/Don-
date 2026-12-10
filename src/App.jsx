@@ -37,8 +37,10 @@ import ChangeTrackerModal from './components/ChangeTrackerModal.jsx';
 function parseHash() {
   const hash = window.location.hash.replace(/^#/, '');
   const params = new URLSearchParams(hash);
-  const bId = Number(params.get('korpus')) || 1;
-  const kv = params.get('kv') ? Number(params.get('kv')) : null;
+  const rawB = Number(params.get('korpus'));
+  const bId = rawB === 3 ? 3 : 3;
+  const kvRaw = params.get('kv') ? Number(params.get('kv')) : null;
+  const kv = kvRaw && kvRaw >= 398 && kvRaw <= 614 ? kvRaw : null;
   return { bId, kv };
 }
 
@@ -52,8 +54,6 @@ function writeHash(bId, kv) {
 }
 
 function resolveBuildingByApt(aptNum) {
-  if (aptNum >= 1 && aptNum <= 224) return 1;
-  if (aptNum >= 225 && aptNum <= 397) return 2;
   if (aptNum >= 398 && aptNum <= 614) return 3;
   return null;
 }

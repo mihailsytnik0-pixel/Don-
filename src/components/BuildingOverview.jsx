@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { downloadAllZip, exportContractorPackage, getAllZipBlob } from '../api.js';
 import { shareBlobOrFallback } from '../imageTools.js';
-import { SPECIAL_FLAGS, USER_ROLES, pluralizePhotos } from '../utils.js';
+import { COLOR_HIGHLIGHT_LIST, SPECIAL_FLAGS, USER_ROLES, pluralizePhotos } from '../utils.js';
 import VoiceNavButton from './VoiceNavButton.jsx';
 
 export default function BuildingOverview({
@@ -93,8 +93,8 @@ export default function BuildingOverview({
       await shareBlobOrFallback({
         blob,
         filename,
-        title: settings.projectTitle || 'Фотоотчёт по всем корпусам',
-        text: 'Фотоотчёт по корпусам 1–3',
+        title: settings.projectTitle || 'Фотоотчёт по корпусу 2.2',
+        text: 'Фотоотчёт по корпусу 2.2 (кв. 398–614)',
       });
     } catch (err) {
       alert(err.message);
@@ -331,13 +331,22 @@ export default function BuildingOverview({
         </div>
 
         {/* Building Cards */}
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div
+          className={`mt-4 grid grid-cols-1 gap-3 ${
+            buildings.length <= 1
+              ? 'sm:grid-cols-1'
+              : buildings.length === 2
+                ? 'sm:grid-cols-2'
+                : 'sm:grid-cols-3'
+          }`}
+        >
           {buildings.map((b) => {
             const isActive = b.id === activeBuildingId;
             const total = b.stats?.totalApartments || b.to - b.from + 1;
             const filled = b.stats?.apartmentsWithPhotos || 0;
             const photos = b.stats?.totalPhotos || 0;
             const fc = b.stats?.flagCounts || {};
+            const cc = b.stats?.colorCounts || {};
             const pct = total > 0 ? Math.round((filled / total) * 100) : 0;
 
             return (
@@ -382,8 +391,22 @@ export default function BuildingOverview({
                 {(fc.door_defect > 0 ||
                   fc.no_window > 0 ||
                   fc.foreign_storage > 0 ||
-                  fc.no_key > 0) && (
+                  fc.no_key > 0 ||
+                  cc.red > 0 ||
+                  cc.orange > 0 ||
+                  cc.green > 0) && (
                   <div className="mt-2 flex flex-wrap gap-1">
+                    {COLOR_HIGHLIGHT_LIST.map((ch) =>
+                      cc[ch.id] > 0 ? (
+                        <span
+                          key={ch.id}
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${ch.badgeClass}`}
+                        >
+                          <span className={`h-2 w-2 rounded-full ${ch.dot}`} />
+                          {ch.label}: {cc[ch.id]}
+                        </span>
+                      ) : null
+                    )}
                     {SPECIAL_FLAGS.map((sf) =>
                       fc[sf.id] > 0 ? (
                         <span

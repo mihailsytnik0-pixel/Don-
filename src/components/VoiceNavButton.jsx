@@ -41,7 +41,7 @@ export default function VoiceNavButton({ onCommand }) {
       <button
         type="button"
         onClick={toggle}
-        title="Голосовые команды: «Следующая», «Предыдущая», «Открыть 225», «Нет ключа», «Дефект двери», «Тёмная тема»"
+        title="Голосовые команды: «Следующая», «Предыдущая», «Открыть 405», «Нет ключа», «Дефект двери», «Тёмная тема»"
         className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
           listening
             ? 'animate-pulse border-red-300 bg-red-600 text-white'

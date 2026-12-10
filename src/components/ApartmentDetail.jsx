@@ -1174,6 +1174,44 @@ export default function ApartmentDetail({
                     <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
                     {st.label}
                   </span>
+                  {perms.canEditMeta ? (
+                    <div className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5">
+                      {COLOR_HIGHLIGHT_LIST.map((ch) => {
+                        const active = colorTag === ch.id;
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => {
+                              const next = active ? '' : ch.id;
+                              setColorTag(next);
+                              patchApt(
+                                { colorTag: next },
+                                next ? `Цвет: ${ch.label}` : 'Снято выделение цветом'
+                              );
+                            }}
+                            title={active ? `Снять цвет: ${ch.label}` : `Выделить: ${ch.label}`}
+                            className={`flex h-5 w-5 items-center justify-center rounded-full border transition ${ch.dot} ${
+                              active
+                                ? 'scale-110 border-slate-900 text-white ring-2 ring-slate-900/20'
+                                : 'border-white text-transparent opacity-55 hover:scale-105 hover:opacity-100'
+                            }`}
+                          >
+                            {active && <Check className="h-3 w-3 stroke-[3]" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    colorTag && COLOR_HIGHLIGHTS[colorTag] && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold ${COLOR_HIGHLIGHTS[colorTag].filterBtn}`}
+                      >
+                        <span className={`h-2 w-2 rounded-full ${COLOR_HIGHLIGHTS[colorTag].dot}`} />
+                        {COLOR_HIGHLIGHTS[colorTag].label}
+                      </span>
+                    )
+                  )}
                   {sealed && (
                     <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-800">
                       <Lock className="h-3 w-3" />
