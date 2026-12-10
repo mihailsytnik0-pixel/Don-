@@ -183,6 +183,7 @@ function defaultAptRecord(bId, aptNum) {
     buildingId: Number(bId),
     apartmentNumber: Number(aptNum),
     status: 'not_started',
+    colorTag: '',
     flags: [],
     doorDefectDetails: [],
     windowDetails: [],
@@ -471,6 +472,7 @@ export async function localFetchBuildingApartments(buildingId) {
   const apartments = [];
   const statusCounts = { not_started: 0, in_progress: 0, issues: 0, done: 0 };
   const flagCounts = { door_defect: 0, no_window: 0, foreign_storage: 0, no_key: 0 };
+  const colorCounts = { red: 0, orange: 0, green: 0 };
   let apartmentsWithPhotos = 0;
   let totalPhotos = 0;
 
@@ -480,6 +482,8 @@ export async function localFetchBuildingApartments(buildingId) {
     const list = photosByApt.get(k) || [];
     const st = statusCounts[rec.status] !== undefined ? rec.status : 'not_started';
     statusCounts[st]++;
+    const ct = colorCounts[rec.colorTag] !== undefined ? rec.colorTag : '';
+    if (ct) colorCounts[ct]++;
     for (const f of rec.flags) {
       if (flagCounts[f] !== undefined) flagCounts[f]++;
     }
@@ -492,6 +496,7 @@ export async function localFetchBuildingApartments(buildingId) {
       apartmentNumber: apt,
       folderName: folderLabel(b.id, apt),
       status: st,
+      colorTag: ct,
       flags: rec.flags,
       doorDefectDetails: rec.doorDefectDetails,
       windowDetails: rec.windowDetails,
@@ -518,6 +523,7 @@ export async function localFetchBuildingApartments(buildingId) {
       totalPhotos,
       statusCounts,
       flagCounts,
+      colorCounts,
     },
     apartments,
   };
@@ -562,6 +568,9 @@ export async function localUpdateApartment(buildingId, aptNum, patch) {
   const prevSnapshot = JSON.parse(JSON.stringify(existing));
 
   if (typeof patch.status === 'string') existing.status = patch.status;
+  if (typeof patch.colorTag === 'string') {
+    existing.colorTag = ['red', 'orange', 'green'].includes(patch.colorTag) ? patch.colorTag : '';
+  }
   if (typeof patch.note === 'string') existing.note = patch.note;
   if (typeof patch.inspector === 'string') existing.inspector = patch.inspector;
   if (typeof patch.inspectedAt === 'string') existing.inspectedAt = patch.inspectedAt;
@@ -593,6 +602,7 @@ export async function localUpdateApartment(buildingId, aptNum, patch) {
 
   const trackedFields = [
     ['status', 'Статус'],
+    ['colorTag', 'Выделение цветом'],
     ['flags', 'Флаги'],
     ['note', 'Заметка'],
     ['inspector', 'Инспектор'],
@@ -675,8 +685,17 @@ export async function localBatchUpdateApartments(buildingId, aptNumbers, patch) 
     const k = aptKey(b.id, num);
     const existing = normalizeAptRecord(await reqToPromise(store.get(k)), b.id, num);
     const prevStatus = existing.status;
+    const prevColor = existing.colorTag || '';
     const prevFlags = [...existing.flags];
     if (typeof patch.status === 'string' && patch.status) existing.status = patch.status;
+    if (typeof patch.colorTag === 'string' && patch.colorTag) {
+      existing.colorTag =
+        patch.colorTag === 'clear'
+          ? ''
+          : ['red', 'orange', 'green'].includes(patch.colorTag)
+            ? patch.colorTag
+            : existing.colorTag;
+    }
     if (typeof patch.addFlag === 'string' && patch.addFlag) {
       if (!existing.flags.includes(patch.addFlag)) existing.flags.push(patch.addFlag);
     }
@@ -690,6 +709,9 @@ export async function localBatchUpdateApartments(buildingId, aptNumbers, patch) 
     store.put(existing);
     if (prevStatus !== existing.status) {
       changes.push({ buildingId: b.id, apartmentNumber: num, action: 'batch_update', field: 'Статус', before: prevStatus, after: existing.status });
+    }
+    if (prevColor !== (existing.colorTag || '')) {
+      changes.push({ buildingId: b.id, apartmentNumber: num, action: 'batch_update', field: 'Выделение цветом', before: prevColor || 'нет', after: existing.colorTag || 'нет' });
     }
     if (prevFlags.join(',') !== existing.flags.join(',')) {
       changes.push({ buildingId: b.id, apartmentNumber: num, action: 'batch_update', field: 'Флаги', before: prevFlags.join(', '), after: existing.flags.join(', ') });

@@ -34,6 +34,7 @@ function defaultMeta(buildingId, aptNumber) {
     buildingId: Number(buildingId),
     apartmentNumber: Number(aptNumber),
     status: 'not_started',
+    colorTag: '',
     flags: [],
     doorDefectDetails: [],
     windowDetails: [],
@@ -146,6 +147,7 @@ export async function getBuildingSummary(buildingId) {
   let apartmentsWithPhotos = 0;
   const statusCounts = { not_started: 0, in_progress: 0, issues: 0, done: 0 };
   const flagCounts = { door_defect: 0, no_window: 0, foreign_storage: 0, no_key: 0 };
+  const colorCounts = { red: 0, orange: 0, green: 0 };
 
   for (let apt = b.from; apt <= b.to; apt++) {
     const meta = await readApartmentMeta(b.id, apt);
@@ -154,6 +156,8 @@ export async function getBuildingSummary(buildingId) {
     if (photoCount > 0) apartmentsWithPhotos++;
     const st = statusCounts[meta.status] !== undefined ? meta.status : 'not_started';
     statusCounts[st]++;
+    const ct = colorCounts[meta.colorTag] !== undefined ? meta.colorTag : '';
+    if (ct) colorCounts[ct]++;
     for (const f of meta.flags) {
       if (flagCounts[f] !== undefined) flagCounts[f]++;
     }
@@ -164,6 +168,7 @@ export async function getBuildingSummary(buildingId) {
       apartmentNumber: apt,
       folderName: `korpus-${b.id}/kv-${String(apt).padStart(3, '0')}`,
       status: st,
+      colorTag: ct,
       flags: meta.flags,
       doorDefectDetails: meta.doorDefectDetails,
       windowDetails: meta.windowDetails,
@@ -192,6 +197,7 @@ export async function getBuildingSummary(buildingId) {
       totalPhotos,
       statusCounts,
       flagCounts,
+      colorCounts,
     },
     apartments,
   };
@@ -217,6 +223,9 @@ export async function updateApartmentInfo(buildingId, aptNumber, patch) {
   return enqueue(key, async () => {
     const meta = await readApartmentMeta(buildingId, aptNumber);
     if (typeof patch.status === 'string') meta.status = patch.status;
+    if (typeof patch.colorTag === 'string') {
+      meta.colorTag = ['red', 'orange', 'green'].includes(patch.colorTag) ? patch.colorTag : '';
+    }
     if (typeof patch.note === 'string') meta.note = patch.note;
     if (typeof patch.inspector === 'string') meta.inspector = patch.inspector;
     if (typeof patch.inspectedAt === 'string') meta.inspectedAt = patch.inspectedAt;
@@ -276,6 +285,13 @@ export async function batchUpdateApartments(buildingId, aptNumbers, patch) {
     const res = await enqueue(`${buildingId}:${aptNum}`, async () => {
       const meta = await readApartmentMeta(buildingId, aptNum);
       if (typeof patch.status === 'string' && patch.status) meta.status = patch.status;
+      if (typeof patch.colorTag === 'string' && patch.colorTag) {
+        meta.colorTag = patch.colorTag === 'clear'
+          ? ''
+          : ['red', 'orange', 'green'].includes(patch.colorTag)
+            ? patch.colorTag
+            : meta.colorTag;
+      }
       if (typeof patch.addFlag === 'string' && patch.addFlag) {
         if (!meta.flags.includes(patch.addFlag)) meta.flags.push(patch.addFlag);
       }
@@ -859,6 +875,7 @@ export async function getFlatExportFeed() {
         buildingName: b.name,
         apartmentNumber: apt,
         status: meta.status,
+        colorTag: meta.colorTag || '',
         flags: meta.flags.map((f) => SPECIAL_FLAGS.find((sf) => sf.id === f)?.label || f),
         doorDefectDetails: meta.doorDefectDetails,
         windowDetails: meta.windowDetails,

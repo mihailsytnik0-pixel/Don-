@@ -21,8 +21,11 @@ import {
   batchUpdateApartments,
   downloadBuildingZip,
   fetchBuildingReportData,
+  updateApartment,
 } from '../api.js';
 import {
+  COLOR_HIGHLIGHTS,
+  COLOR_HIGHLIGHT_LIST,
   SPECIAL_FLAGS,
   STATUS_CONFIG,
   addActivityLog,
@@ -55,9 +58,7 @@ export default function ApartmentGrid({
   onRefresh,
 }) {
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState(
-    initialFlagFilter ? `flag:${initialFlagFilter}` : 'all'
-  );
+  const [filter, setFilter] = useState(initialFlagFilter || 'all');
   const [viewMode, setViewMode] = useState('grid'); // grid | list | chess
   const [includeEmptyInZip, setIncludeEmptyInZip] = useState(false);
   const [busyExport, setBusyExport] = useState(false);
@@ -66,6 +67,9 @@ export default function ApartmentGrid({
   const [selectedApts, setSelectedApts] = useState(new Set());
   const [bulkStatus, setBulkStatus] = useState('');
   const [bulkFlag, setBulkFlag] = useState('');
+  const [bulkColor, setBulkColor] = useState('');
+
+  const canEditMeta = permissions ? permissions.canEditMeta : !settings?.readOnlyMode;
 
   const filteredApartments = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -75,6 +79,10 @@ export default function ApartmentGrid({
       if (filter === 'empty' && apt.photoCount > 0) return false;
       if (filter === 'sealed' && !apt.sealed) return false;
       if (filter === 'key_held' && !apt.keyInfo?.holder) return false;
+      if (filter === 'color:any' && !apt.colorTag) return false;
+      if (filter.startsWith('color:') && filter !== 'color:any') {
+        if ((apt.colorTag || '') !== filter.slice(6)) return false;
+      }
       if (
         (filter === 'in_progress' || filter === 'issues' || filter === 'done') &&
         apt.status !== filter
@@ -122,6 +130,12 @@ export default function ApartmentGrid({
   const getActiveExportOpts = () => {
     if (selectedApts.size > 0) {
       return { apartments: Array.from(selectedApts), onlyWithPhotos: false };
+    }
+    if (filter.startsWith('color:')) {
+      return {
+        apartments: filteredApartments.map((a) => a.apartmentNumber),
+        onlyWithPhotos: false,
+      };
     }
     if (SPECIAL_FLAGS.some((f) => f.id === filter)) {
       return { flag: filter, onlyWithPhotos: false };
@@ -197,7 +211,8 @@ export default function ApartmentGrid({
     if (bulkStatus) patch.status = bulkStatus;
     if (bulkFlag && mode === 'apply') patch.addFlag = bulkFlag;
     if (bulkFlag && mode === 'remove') patch.removeFlag = bulkFlag;
-    if (!patch.status && !patch.addFlag && !patch.removeFlag) return;
+    if (bulkColor) patch.colorTag = bulkColor;
+    if (!patch.status && !patch.addFlag && !patch.removeFlag && !patch.colorTag) return;
     try {
       await batchUpdateApartments(building.id, Array.from(selectedApts), patch);
       addActivityLog('Массовое обновление', `${building.name}: ${selectedApts.size} кв.`);
@@ -209,9 +224,32 @@ export default function ApartmentGrid({
     }
   };
 
+  const handleQuickColor = async (e, apt, colorId) => {
+    e.stopPropagation();
+    if (!canEditMeta) return;
+    const nextColor = apt.colorTag === colorId ? '' : colorId;
+    try {
+      await updateApartment(building.id, apt.apartmentNumber, { colorTag: nextColor });
+      addActivityLog(
+        nextColor
+          ? `Цвет: ${COLOR_HIGHLIGHTS[nextColor]?.label}`
+          : 'Снято выделение цветом',
+        `${building.name}, Кв. №${apt.apartmentNumber}`
+      );
+      await onRefresh();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
   if (!building) return null;
 
   const fc = stats?.flagCounts || {};
+  const cc = stats?.colorCounts || {
+    red: apartments.filter((a) => a.colorTag === 'red').length,
+    orange: apartments.filter((a) => a.colorTag === 'orange').length,
+    green: apartments.filter((a) => a.colorTag === 'green').length,
+  };
 
   return (
     <div className="space-y-4">
@@ -403,6 +441,42 @@ export default function ApartmentGrid({
               </button>
             ))}
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              Выделение цветом:
+            </span>
+            {COLOR_HIGHLIGHT_LIST.map((ch) => {
+              const fid = `color:${ch.id}`;
+              const active = filter === fid;
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => setFilter(active ? 'all' : fid)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                    active ? ch.activeBtn : ch.filterBtn
+                  }`}
+                >
+                  <span
+                    className={`h-2.5 w-2.5 rounded-full ${active ? 'bg-white' : ch.dot}`}
+                  />
+                  {ch.label} ({cc[ch.id] || 0})
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setFilter(filter === 'color:any' ? 'all' : 'color:any')}
+              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                filter === 'color:any'
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              Все выделенные ({(cc.red || 0) + (cc.orange || 0) + (cc.green || 0)})
+            </button>
+          </div>
         </div>
 
         {/* Mass Selection Toolbar */}
@@ -431,6 +505,17 @@ export default function ApartmentGrid({
                 <option value="in_progress">В работе</option>
                 <option value="issues">Есть замечания</option>
                 <option value="done">Готово</option>
+              </select>
+              <select
+                value={bulkColor}
+                onChange={(e) => setBulkColor(e.target.value)}
+                className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-xs"
+              >
+                <option value="">Цвет (не менять)</option>
+                <option value="red">🔴 Красный</option>
+                <option value="orange">🟠 Оранжевый</option>
+                <option value="green">🟢 Зелёный</option>
+                <option value="clear">⚪ Снять цвет</option>
               </select>
               <select
                 value={bulkFlag}
@@ -499,6 +584,7 @@ export default function ApartmentGrid({
                 <div className="flex flex-1 flex-wrap gap-1.5">
                   {fl.items.map((apt) => {
                     const st = STATUS_CONFIG[apt.status] || STATUS_CONFIG.not_started;
+                    const ch = COLOR_HIGHLIGHTS[apt.colorTag] || null;
                     const isSel = selectedApts.has(apt.apartmentNumber);
                     return (
                       <button
@@ -511,10 +597,13 @@ export default function ApartmentGrid({
                         }
                         className={`relative flex min-w-[76px] flex-col rounded-lg border px-2 py-1.5 text-left transition ${
                           isSel ? 'ring-2 ring-blue-600' : ''
-                        } ${st.cellBg}`}
+                        } ${ch ? ch.chessClass : st.cellBg}`}
                       >
-                        <div className="flex items-center justify-between text-xs font-bold">
-                          <span>Кв.{apt.apartmentNumber}</span>
+                        <div className="flex items-center justify-between gap-1 text-xs font-bold">
+                          <span className="inline-flex items-center gap-1">
+                            {ch && <span className={`h-2 w-2 rounded-full ${ch.dot}`} />}
+                            Кв.{apt.apartmentNumber}
+                          </span>
                           {apt.photoCount > 0 && (
                             <span className="text-[10px] font-semibold opacity-75">
                               {apt.photoCount}ф
@@ -548,24 +637,36 @@ export default function ApartmentGrid({
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
           {filteredApartments.map((apt) => {
             const st = STATUS_CONFIG[apt.status] || STATUS_CONFIG.not_started;
+            const ch = COLOR_HIGHLIGHTS[apt.colorTag] || null;
             const hasPhotos = apt.photoCount > 0;
             const isSel = selectedApts.has(apt.apartmentNumber);
 
             return (
-              <button
+              <div
                 key={`${apt.buildingId}-${apt.apartmentNumber}`}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() =>
                   selectMode
                     ? toggleSelectApt(apt.apartmentNumber)
                     : onOpenApartment(apt.apartmentNumber)
                 }
-                className={`group flex flex-col overflow-hidden rounded-xl border text-left transition hover:-translate-y-0.5 hover:shadow-md ${
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    selectMode
+                      ? toggleSelectApt(apt.apartmentNumber)
+                      : onOpenApartment(apt.apartmentNumber);
+                  }
+                }}
+                className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border text-left transition hover:-translate-y-0.5 hover:shadow-md ${
                   isSel
-                    ? 'border-blue-600 ring-2 ring-blue-600/30'
-                    : hasPhotos
-                      ? 'border-blue-200 bg-white'
-                      : 'border-slate-200 bg-white hover:border-slate-300'
+                    ? 'border-blue-600 ring-2 ring-blue-600/30 bg-white'
+                    : ch
+                      ? ch.cardClass
+                      : hasPhotos
+                        ? 'border-blue-200 bg-white'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
                 }`}
               >
                 <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100">
@@ -592,6 +693,12 @@ export default function ApartmentGrid({
                     <span className="rounded-md bg-slate-900/75 px-2 py-0.5 text-xs font-bold text-white backdrop-blur-xs">
                       Кв. {apt.apartmentNumber}
                     </span>
+                    {ch && (
+                      <span
+                        className={`h-3 w-3 rounded-full border border-white shadow ${ch.dot}`}
+                        title={`Цвет: ${ch.label}`}
+                      />
+                    )}
                   </div>
 
                   {apt.favorite && (
@@ -608,12 +715,35 @@ export default function ApartmentGrid({
 
                 <div className="flex flex-1 flex-col justify-between p-2.5">
                   <div className="space-y-1.5">
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${st.bg}`}
-                    >
-                      <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
-                      {st.label}
-                    </span>
+                    <div className="flex items-center justify-between gap-1">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${st.bg}`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
+                        {st.label}
+                      </span>
+
+                      {canEditMeta && (
+                        <div className="flex items-center gap-1" title="Выделить цветом">
+                          {COLOR_HIGHLIGHT_LIST.map((c) => {
+                            const active = apt.colorTag === c.id;
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={(e) => handleQuickColor(e, apt, c.id)}
+                                title={active ? `Снять: ${c.label}` : c.label}
+                                className={`h-3.5 w-3.5 rounded-full border transition ${c.dot} ${
+                                  active
+                                    ? 'scale-110 border-slate-900 ring-2 ring-slate-900/25'
+                                    : 'border-white/90 opacity-45 hover:opacity-100'
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
 
                     {(apt.flags || []).length > 0 && (
                       <div className="flex flex-wrap gap-1">
@@ -642,7 +772,7 @@ export default function ApartmentGrid({
                     )}
                   </div>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -654,6 +784,7 @@ export default function ApartmentGrid({
                 <tr>
                   {selectMode && <th className="px-3 py-3">✓</th>}
                   <th className="px-4 py-3">Квартира</th>
+                  <th className="px-4 py-3">Цвет</th>
                   <th className="px-4 py-3">Статус</th>
                   <th className="px-4 py-3">Особые отметки</th>
                   <th className="px-4 py-3">Фото</th>
@@ -664,6 +795,7 @@ export default function ApartmentGrid({
               <tbody className="divide-y divide-slate-100">
                 {filteredApartments.map((apt) => {
                   const st = STATUS_CONFIG[apt.status] || STATUS_CONFIG.not_started;
+                  const ch = COLOR_HIGHLIGHTS[apt.colorTag] || null;
                   const isSel = selectedApts.has(apt.apartmentNumber);
                   return (
                     <tr
@@ -673,7 +805,9 @@ export default function ApartmentGrid({
                           ? toggleSelectApt(apt.apartmentNumber)
                           : onOpenApartment(apt.apartmentNumber)
                       }
-                      className="cursor-pointer transition hover:bg-blue-50/40"
+                      className={`cursor-pointer transition ${
+                        ch ? ch.rowClass : 'hover:bg-blue-50/40'
+                      }`}
                     >
                       {selectMode && (
                         <td className="px-3 py-3 text-blue-600">
@@ -690,6 +824,37 @@ export default function ApartmentGrid({
                           <span>Кв. №{apt.apartmentNumber}</span>
                           {apt.favorite && <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />}
                         </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        {canEditMeta ? (
+                          <div className="flex items-center gap-1.5">
+                            {COLOR_HIGHLIGHT_LIST.map((c) => {
+                              const active = apt.colorTag === c.id;
+                              return (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={(e) => handleQuickColor(e, apt, c.id)}
+                                  title={active ? `Снять: ${c.label}` : c.label}
+                                  className={`h-4 w-4 rounded-full border transition ${c.dot} ${
+                                    active
+                                      ? 'scale-110 border-slate-900 ring-2 ring-slate-900/25'
+                                      : 'border-slate-200 opacity-35 hover:opacity-100'
+                                  }`}
+                                />
+                              );
+                            })}
+                          </div>
+                        ) : ch ? (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium ${ch.badgeClass}`}
+                          >
+                            <span className={`h-2 w-2 rounded-full ${ch.dot}`} />
+                            {ch.label}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <span

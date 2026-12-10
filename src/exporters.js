@@ -14,7 +14,7 @@ import {
   BorderStyle,
 } from 'docx';
 import { imageToJpegBytes } from './imageTools.js';
-import { SPECIAL_FLAGS, STATUS_CONFIG, loadSettings } from './utils.js';
+import { COLOR_HIGHLIGHTS, SPECIAL_FLAGS, STATUS_CONFIG, loadSettings } from './utils.js';
 
 export function triggerBlobDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -61,6 +61,7 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
   ws.columns = [
     { header: 'Корпус', key: 'building', width: 12 },
     { header: 'Квартира', key: 'apt', width: 10 },
+    { header: 'Цвет', key: 'color', width: 13 },
     { header: 'Статус', key: 'status', width: 15 },
     { header: 'Особые отметки', key: 'flags', width: 24 },
     { header: 'Детали (Дверь/Окно/Склад/Ключ)', key: 'details', width: 30 },
@@ -78,6 +79,7 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
   let rowIdx = 2;
   for (const apt of apartments) {
     const statusLabel = STATUS_CONFIG[apt.status]?.label || apt.status || 'Не начато';
+    const colorLabel = COLOR_HIGHLIGHTS[apt.colorTag]?.label || '—';
     const flagsStr = getFlagLabels(apt.flags || []);
     const detailsStr = buildAptExtraDetails(apt);
     const bName = apt.buildingName || apt.building?.name || `Корпус ${apt.buildingId}`;
@@ -87,6 +89,7 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
       row.values = {
         building: bName,
         apt: apt.apartmentNumber,
+        color: colorLabel,
         status: statusLabel,
         flags: flagsStr || '—',
         details: detailsStr || '—',
@@ -108,6 +111,7 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
       row.values = {
         building: bName,
         apt: apt.apartmentNumber,
+        color: colorLabel,
         status: statusLabel,
         flags: flagsStr || '—',
         details: detailsStr || '—',
@@ -131,7 +135,7 @@ export async function exportToExcelXlsx({ filename, sheetName = 'Фотоотч�
           const targetH = Math.min(130, Math.max(75, Math.round((height / width) * targetW)));
           row.height = Math.round(targetH * 0.78) + 8;
           ws.addImage(imageId, {
-            tl: { col: 10, row: rowIdx - 1 },
+            tl: { col: 11, row: rowIdx - 1 },
             ext: { width: targetW, height: targetH },
           });
         } catch {
